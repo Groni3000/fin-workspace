@@ -3,32 +3,51 @@
 Copy `profiles.example.toml` to `profiles.toml`, fill it in, and check a profile with
 `cargo run -p binance-example --bin ping -- testnet`.
 
-## Threads
+## Layers
 
 ```text
-  main thread: synchronous                        bridge thread: tokio, single-threaded
-  (the same code as a backtest)                   (the SDK's tasks take turns on it)
-┌──────────────────────────────────────┐        ┌──────────────────────────────────────┐
-│ engine::event_loop::run              │        │ market data (WebSocket) ─────────┐   │
-│                                      │ events │ user data (WebSocket) ───────────┤   │
-│ queue.next_event() ◄─────────────────┼────────┼── MarketData, Exec(Ack/Fill/…) ──┘   │
-│   ├─ oms.on_exec(exec, &mut pf)      │        │                                      │
-│   ├─ strategy.on_event(&event, &pf)  │        │                                      │
-│   └─ oms.reconcile(desired, …)       │requests│                                      │
-│        └─ queue.submit(req) ─────────┼────────┼──► executor                          │
-│           returns at once:           │        │      match req {                     │
-│           no network here            │        │        market order → SDK call       │
-│                                      │        │        cancel       → SDK call       │
-│                                      │        │      }                               │
-│                                      │        │      ack / reject → events           │
-└──────────────────────────────────────┘        └──────────────────────────────────────┘
-
-  both channels are unbounded: events over std::sync::mpsc, requests over tokio::sync::mpsc
+                ╭──────────────────────────────────────────────────────╮
+                │  engine::event_loop::run                             │
+                │  strategy · OMS (unacked, working) · portfolio       │
+                ╰──────────────┬───────────────────────────▲───────────╯
+                       Request │                           │ Event: candle, ExecEvent
+                ╭──────────────▼───────────────────────────┴───────────╮
+                │  LiveQueue   RequestSink + EventSource               │
+  main thread   │              merges candles and order events,        │
+  synchronous   │              the clock never goes back               │
+                ├──────────────────────────────────────────────────────┤
+                │  Executor    our orders ⇄ Binance's terms            │
+                │              no I/O: tested offline on recordings    │
+                ╰──────────────┬───────────────────────────▲───────────╯
+                       ToVenue │                           │ Reply, UserEvent, FeedEvent
+                ╭──────────────▼───────────────────────────┴───────────╮
+                │  bridge      a thread and two channels;              │
+                │              knows nothing about orders              │
+                ├──────────────────────────────────────────────────────┤
+  bridge thread │  serve       REST: place an order, look one up       │
+  tokio         │  user_feed   WebSocket API: the account's events     │
+                │  feed        WebSocket streams: candles              │
+                ╰──────────────┬───────────────────────────▲───────────╯
+                               ▼                           │
+                ╭──────────────────────────────────────────────────────╮
+                │                       Binance                        │
+                ╰──────────────────────────────────────────────────────╯
 ```
+
+The executor can't see the OMS: `run` owns it, and the queue only gets requests and hands out
+events. What the executor keeps is what the OMS doesn't know:
+
+| Kept by the executor               | What for                                                                  |
+|------------------------------------|---------------------------------------------------------------------------|
+| subscribed, and how many times     | refusing orders while the stream is down; looking orders up after it is back |
+| trade ids seen                     | a trade can come twice, from the stream and from a lookup                 |
+| the orders this run sent           | the stream reports every order of the account: another tool's trades must not move our position |
+| for each: symbol, the REST answer, the subscription it was sent in | what to look up after a reconnect, and how             |
 
 - The main thread runs the same `run` loop as a backtest. `submit` only puts the request in a
   channel; the OMS never waits on the network.
-- The bridge thread basically runs a market data and Executor - everything that talks to Binance. 
+- The bridge thread runs everything that talks to Binance: both feeds and the executor's REST
+  calls.
 - The cost of one thread: a task that computes for long without waiting (parsing the 18 MB
   exchange info, say) holds up the others meanwhile.
 - Unbounded channels: a main thread that falls behind is caught by measuring lag instead.
