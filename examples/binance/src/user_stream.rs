@@ -35,6 +35,12 @@ pub enum Update {
     /// An order that isn't ours: its client id is not an [`OrderId`] (placed in Binance's app,
     /// say).
     Foreign { client_id: String },
+    /// The subscription has ended (`eventStreamTerminated`, as after an unsubscribe): nothing
+    /// more comes on this connection.
+    Terminated,
+    /// Binance will close this connection soon (`serverShutdown`). Its shape comes from the
+    /// SDK, which watches for it; not seen for real.
+    ServerShutdown,
     /// Anything else: balances, replies to requests.
     Other,
 }
@@ -109,6 +115,10 @@ struct Envelope {
 enum Event {
     #[serde(rename = "executionReport")]
     Execution(Box<Report>),
+    #[serde(rename = "eventStreamTerminated")]
+    Terminated,
+    #[serde(rename = "serverShutdown")]
+    ServerShutdown,
     #[serde(other)]
     Other,
 }
@@ -144,6 +154,8 @@ pub fn parse(raw: &str) -> Result<Update, ParseError> {
     let envelope: Envelope = serde_json::from_str(raw).map_err(ParseError::Json)?;
     match envelope.event {
         Some(Event::Execution(report)) => execution(*report),
+        Some(Event::Terminated) => Ok(Update::Terminated),
+        Some(Event::ServerShutdown) => Ok(Update::ServerShutdown),
         Some(Event::Other) | None => Ok(Update::Other),
     }
 }
@@ -295,6 +307,22 @@ mod tests {
         let raw = TRADE.replace(r#""l":"0.00010000""#, r#""l":"0.00000000""#);
         let error = parse(&raw).expect_err("invalid");
         assert_eq!(error.to_string(), r#"field l: "0.00000000""#);
+    }
+
+    #[test]
+    fn the_end_of_the_subscription() {
+        // Recorded on demo after an unsubscribe.
+        let raw = r#"{"subscriptionId":0,"event":{"e":"eventStreamTerminated","E":1796046456631}}"#;
+        assert!(matches!(parse(raw).expect("parses"), Update::Terminated));
+    }
+
+    #[test]
+    fn a_server_shutdown() {
+        let raw = r#"{"event":{"e":"serverShutdown"}}"#;
+        assert!(matches!(
+            parse(raw).expect("parses"),
+            Update::ServerShutdown
+        ));
     }
 
     #[test]

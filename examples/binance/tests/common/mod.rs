@@ -56,6 +56,10 @@ pub enum Command {
     Close(u16),
     /// Closes the TCP connection without a close frame.
     Drop,
+    /// Ends the user data subscription silently: `session.status` says so from now on.
+    Forget,
+    /// Stops answering `session.status`.
+    IgnoreStatus,
 }
 
 impl Server {
@@ -85,6 +89,7 @@ impl Server {
                 });
                 tokio::spawn(async move {
                     let (mut sink, mut stream) = ws.split();
+                    let mut answers = Answers::default();
                     loop {
                         tokio::select! {
                             command = commands_rx.recv() => match command {
@@ -93,12 +98,14 @@ impl Server {
                                     let frame = CloseFrame { code: code.into(), reason: "".into() };
                                     let _ = sink.send(Message::Close(Some(frame))).await;
                                 }
+                                Some(Command::Forget) => answers.user_data = false,
+                                Some(Command::IgnoreStatus) => answers.ignore_status = true,
                                 Some(Command::Drop) | None => return,
                             },
                             message = stream.next() => match message {
                                 Some(Ok(Message::Text(text))) => {
                                     let text = text.to_string();
-                                    if let Some(reply) = subscribe_reply(&text) {
+                                    if let Some(reply) = answers.reply(&text) {
                                         let _ = sink.send(Message::text(reply)).await;
                                     }
                                     let _ = received_tx.send(text);
@@ -129,19 +136,37 @@ impl Server {
     }
 }
 
-/// What Binance answers to a subscription: the streams' `SUBSCRIBE`, or the WebSocket API's
-/// signed user data subscription.
-fn subscribe_reply(text: &str) -> Option<String> {
-    let request: serde_json::Value = serde_json::from_str(text).ok()?;
-    let id = &request["id"];
-    match request["method"].as_str()? {
-        "SUBSCRIBE" => Some(format!(r#"{{"result":null,"id":{id}}}"#)),
-        USER_DATA_SUBSCRIBE => Some(format!(
-            r#"{{"id":{id},"status":200,"result":{{"subscriptionId":0}}}}"#
-        )),
-        _ => None,
+/// What the server answers by itself on one connection, as Binance does.
+#[derive(Default)]
+struct Answers {
+    /// The user data stream is subscribed on this connection.
+    user_data: bool,
+    ignore_status: bool,
+}
+
+impl Answers {
+    fn reply(&mut self, text: &str) -> Option<String> {
+        let request: serde_json::Value = serde_json::from_str(text).ok()?;
+        let id = &request["id"];
+        match request["method"].as_str()? {
+            "SUBSCRIBE" => Some(format!(r#"{{"result":null,"id":{id}}}"#)),
+            USER_DATA_SUBSCRIBE => {
+                self.user_data = true;
+                Some(format!(
+                    r#"{{"id":{id},"status":200,"result":{{"subscriptionId":0}}}}"#
+                ))
+            }
+            // Recorded on demo, rate limits left out.
+            SESSION_STATUS if !self.ignore_status => Some(format!(
+                r#"{{"id":{id},"status":200,"result":{{"apiKey":null,"authorizedSince":null,"connectedSince":1796046455564,"returnRateLimits":true,"serverTime":1796046458925,"userDataStream":{}}}}}"#,
+                self.user_data
+            )),
+            _ => None,
+        }
     }
 }
+
+pub const SESSION_STATUS: &str = "session.status";
 
 /// The WebSocket API method of a signed user data subscription.
 pub const USER_DATA_SUBSCRIBE: &str = "userDataStream.subscribe.signature";
