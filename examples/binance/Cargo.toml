@@ -35,3 +35,5 @@ uuid = { version = "1", features = ["v7"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["net"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+# Captures log lines in tests; already in the tree through `engine`.
+tracing-subscriber = "0.3"
