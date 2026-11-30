@@ -10,6 +10,7 @@ pub mod kline;
 pub mod live;
 pub mod orders;
 pub mod profile;
+pub mod rms;
 pub mod user_feed;
 pub mod user_stream;
 
