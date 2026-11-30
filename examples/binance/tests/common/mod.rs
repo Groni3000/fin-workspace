@@ -129,11 +129,22 @@ impl Server {
     }
 }
 
+/// What Binance answers to a subscription: the streams' `SUBSCRIBE`, or the WebSocket API's
+/// signed user data subscription.
 fn subscribe_reply(text: &str) -> Option<String> {
     let request: serde_json::Value = serde_json::from_str(text).ok()?;
-    (request["method"] == "SUBSCRIBE")
-        .then(|| format!(r#"{{"result":null,"id":{}}}"#, request["id"]))
+    let id = &request["id"];
+    match request["method"].as_str()? {
+        "SUBSCRIBE" => Some(format!(r#"{{"result":null,"id":{id}}}"#)),
+        USER_DATA_SUBSCRIBE => Some(format!(
+            r#"{{"id":{id},"status":200,"result":{{"subscriptionId":0}}}}"#
+        )),
+        _ => None,
+    }
 }
+
+/// The WebSocket API method of a signed user data subscription.
+pub const USER_DATA_SUBSCRIBE: &str = "userDataStream.subscribe.signature";
 
 impl Connection {
     pub fn send(&self, command: Command) {
