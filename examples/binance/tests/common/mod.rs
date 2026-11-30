@@ -3,6 +3,8 @@
 // Each test file uses part of it.
 #![allow(dead_code)]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -40,6 +42,8 @@ pub const A_WHILE: Duration = Duration::from_millis(700);
 pub struct Server {
     pub url: String,
     connections: UnboundedReceiver<Connection>,
+    /// How many user data subscriptions to refuse, on whichever connections they come.
+    refusals: Arc<AtomicUsize>,
 }
 
 /// The server's side of one connection.
@@ -69,6 +73,8 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let (connections_tx, connections) = unbounded_channel();
+        let refusals = Arc::new(AtomicUsize::new(0));
+        let refusals_left = Arc::clone(&refusals);
         tokio::spawn(async move {
             loop {
                 let (tcp, _) = listener.accept().await.unwrap();
@@ -87,9 +93,13 @@ impl Server {
                     commands,
                     received,
                 });
+                let refusals = Arc::clone(&refusals_left);
                 tokio::spawn(async move {
                     let (mut sink, mut stream) = ws.split();
-                    let mut answers = Answers::default();
+                    let mut answers = Answers {
+                        refusals,
+                        ..Answers::default()
+                    };
                     loop {
                         tokio::select! {
                             command = commands_rx.recv() => match command {
@@ -108,6 +118,11 @@ impl Server {
                                     if let Some(reply) = answers.reply(&text) {
                                         let _ = sink.send(Message::text(reply)).await;
                                     }
+                                    if answers.refused {
+                                        // As demo does after refusing a key.
+                                        let frame = CloseFrame { code: 1008.into(), reason: "disconnected".into() };
+                                        let _ = sink.send(Message::Close(Some(frame))).await;
+                                    }
                                     let _ = received_tx.send(text);
                                 }
                                 Some(Ok(_)) => {}
@@ -118,7 +133,11 @@ impl Server {
                 });
             }
         });
-        Self { url, connections }
+        Self {
+            url,
+            connections,
+            refusals,
+        }
     }
 
     pub async fn next_connection(&mut self) -> Connection {
@@ -126,6 +145,12 @@ impl Server {
             .await
             .expect("a connection in time")
             .unwrap()
+    }
+
+    /// Refuses the next `n` user data subscriptions as Binance refuses an unknown key, and
+    /// closes their connections.
+    pub fn refuse_subscriptions(&self, n: usize) {
+        self.refusals.store(n, Ordering::SeqCst);
     }
 
     pub async fn assert_no_connection(&mut self) {
@@ -142,14 +167,30 @@ struct Answers {
     /// The user data stream is subscribed on this connection.
     user_data: bool,
     ignore_status: bool,
+    refusals: Arc<AtomicUsize>,
+    /// A subscription was just refused: the connection is closed next.
+    refused: bool,
 }
 
 impl Answers {
+    fn take_refusal(&self) -> bool {
+        self.refusals
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+    }
+
     fn reply(&mut self, text: &str) -> Option<String> {
         let request: serde_json::Value = serde_json::from_str(text).ok()?;
         let id = &request["id"];
         match request["method"].as_str()? {
             "SUBSCRIBE" => Some(format!(r#"{{"result":null,"id":{id}}}"#)),
+            USER_DATA_SUBSCRIBE if self.take_refusal() => {
+                self.refused = true;
+                // Recorded on demo with testnet keys, rate limits left out.
+                Some(format!(
+                    r#"{{"id":{id},"status":401,"error":{{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}}}}"#
+                ))
+            }
             USER_DATA_SUBSCRIBE => {
                 self.user_data = true;
                 Some(format!(

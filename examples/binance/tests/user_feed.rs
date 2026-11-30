@@ -160,6 +160,29 @@ async fn a_live_subscription_is_checked_and_kept() {
     feed.stop().await;
 }
 
+/// Refused as demo refuses a key it doesn't know: an error reply, then a close.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_subscription_gets_a_fresh_connection() {
+    let mut server = Server::start().await;
+    server.refuse_subscriptions(1);
+    let mut feed = Feed::start(server.url.clone(), QUICK);
+    let mut first = server.next_connection().await;
+    assert_eq!(method(&first.next_received().await), USER_DATA_SUBSCRIBE);
+    assert_eq!(
+        feed.next_reconnect().await,
+        (
+            Reason::SubscribeFailed(
+                "Server\u{2010}side response error (code -2015): Invalid API-key, IP, or permissions for action."
+                    .to_string()
+            ),
+            ms(50)
+        )
+    );
+    first.assert_closed().await;
+    subscribed(&mut server, &mut feed).await;
+    feed.stop().await;
+}
+
 /// The SDK would reconnect unsubscribed; the feed connects anew and subscribes.
 #[tokio::test(flavor = "current_thread")]
 async fn a_dropped_connection_gets_a_fresh_subscription() {
