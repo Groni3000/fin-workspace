@@ -102,6 +102,7 @@ dependencies = [
  "engine",
  "foldhash",
  "futures-util",
+ "http",
  "instrid",
  "jiff 1.0.1",
  "mdata",
