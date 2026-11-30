@@ -1,0 +1,32 @@
+[
+  {
+    "symbol": "BTCEUR",
+    "id": 43765,
+    "orderId": 7119401,
+    "orderListId": -1,
+    "price": "55193.76000000",
+    "qty": "0.00055000",
+    "quoteQty": "30.35656800",
+    "commission": "0.00000000",
+    "commissionAsset": "EUR",
+    "time": 1795713002035,
+    "isBuyer": false,
+    "isMaker": false,
+    "isBestMatch": true
+  },
+  {
+    "symbol": "BTCEUR",
+    "id": 43766,
+    "orderId": 7119401,
+    "orderListId": -1,
+    "price": "55188.24000000",
+    "qty": "0.00945000",
+    "quoteQty": "521.52886800",
+    "commission": "0.00000000",
+    "commissionAsset": "EUR",
+    "time": 1795713002035,
+    "isBuyer": false,
+    "isMaker": false,
+    "isBestMatch": true
+  }
+]

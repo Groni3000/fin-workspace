@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 use binance_sdk::errors::ConnectorError;
 use binance_sdk::models::ConfigBuildError;
 use binance_sdk::spot::rest_api::{
-    AccountCommissionParams, GetAccountParams, GetOpenOrdersParams, GetOrderParams,
-    GetOrderResponse, NewOrderNewOrderRespTypeEnum, NewOrderParams, NewOrderResponse,
-    NewOrderSideEnum, NewOrderTypeEnum, RestApi,
+    AccountCommissionParams, GetAccountParams, GetOrderParams, GetOrderResponse,
+    NewOrderNewOrderRespTypeEnum, NewOrderParams, NewOrderResponse, NewOrderSideEnum,
+    NewOrderTypeEnum, RestApi,
 };
 use rust_decimal::Decimal;
+use tradeprim::quantity::Quantity;
 use uuid::Uuid;
 
+use crate::account::{self, Owner};
 use crate::profile::Profile;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -113,38 +115,37 @@ pub async fn print_account(client: &RestApi) -> Result<(), BoxError> {
             show(&rates.seller)
         );
     }
-    let mut balances = account.balances.unwrap_or_default();
-    balances.sort_by(|a, b| a.asset.cmp(&b.asset));
-    println!(
-        "{} non-zero balances (asset, free, locked):",
-        balances.len()
-    );
+    let mut balances = account
+        .balances
+        .unwrap_or_default()
+        .iter()
+        .map(account::balance)
+        .collect::<Result<Vec<_>, _>>()?;
+    balances.sort_by(|a, b| a.name.cmp(&b.name));
+    println!("{} non-zero balances:", balances.len());
     for b in &balances {
-        println!(
-            "  {:<12} {:>24} {:>24}",
-            show(&b.asset),
-            show(&b.free),
-            show(&b.locked)
-        );
+        let class = b
+            .asset
+            .map_or("(name only)".to_string(), |a| a.class().to_string());
+        let locked = if b.locked == Quantity::ZERO {
+            String::new()
+        } else {
+            format!(", {} locked", b.locked)
+        };
+        println!("  {:<12} {:<12} {}{locked}", b.name, class, b.free);
     }
 
-    let orders = client
-        .get_open_orders(GetOpenOrdersParams::builder().build()?)
-        .await?
-        .data()
-        .await?;
+    let orders = account::open_orders(client).await?;
     println!("{} open orders:", orders.len());
     for o in &orders {
+        let price = o.price.map_or("no price".to_string(), |p| format!("@ {p}"));
+        let owner = match &o.owner {
+            Owner::Us(id) => format!("ours {id}"),
+            Owner::Foreign(client_id) => format!("not ours ({client_id})"),
+        };
         println!(
-            "  {} {} {} {} of {} done, price {}, {}, client id {}",
-            show(&o.symbol),
-            show(&o.side),
-            show(&o.r#type),
-            show(&o.executed_qty),
-            show(&o.orig_qty),
-            show(&o.price),
-            show(&o.status),
-            show(&o.client_order_id)
+            "  {} {:?} {} {} of {} done, {price}, {}, {owner}",
+            o.symbol, o.side, o.kind, o.filled, o.quantity, o.status
         );
     }
     Ok(())

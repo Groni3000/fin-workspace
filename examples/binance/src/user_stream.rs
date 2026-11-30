@@ -29,9 +29,8 @@ use crate::instruments;
 pub enum Update {
     /// One of our orders was accepted (`NEW`), turned down (`REJECTED`) or expired (`EXPIRED`).
     Exec(ExecEvent),
-    /// One of our orders traded. The fee is not part of the fill: paid in BNB, it leaves the
-    /// position alone; taken from the bought asset, it doesn't.
-    Fill { fill: Fill, fee: Fee },
+    /// One of our orders traded.
+    Fill(Trade),
     /// An order that isn't ours: its client id is not an [`OrderId`] (placed in Binance's app,
     /// say).
     Foreign { client_id: String },
@@ -43,6 +42,17 @@ pub enum Update {
     ServerShutdown,
     /// Anything else: balances, replies to requests.
     Other,
+}
+
+/// One trade of one of our orders, as the stream and REST (`myTrades`) both report it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trade {
+    /// Binance's trade id, the same in both: a trade seen twice is one trade.
+    pub id: i64,
+    pub fill: Fill,
+    /// Not part of the fill: paid in BNB, it leaves the position alone; taken from the bought
+    /// asset, it doesn't.
+    pub fee: Fee,
 }
 
 /// A trade's fee, as Binance wrote it.
@@ -66,6 +76,8 @@ pub enum ParseError {
         field: &'static str,
         millis: i64,
     },
+    /// A field Binance left out.
+    Missing(&'static str),
     /// A field that parses but makes no sense: an unknown side, a trade of nothing.
     Invalid {
         field: &'static str,
@@ -91,6 +103,7 @@ impl Display for ParseError {
             ParseError::Time { field, millis } => {
                 write!(f, "field {field}: {millis} ms is not a valid time")
             }
+            ParseError::Missing(field) => write!(f, "field {field} is missing"),
             ParseError::Invalid { field, value } => write!(f, "field {field}: {value:?}"),
             ParseError::Unhandled {
                 execution,
@@ -147,6 +160,8 @@ struct Report {
     /// The transaction time.
     #[serde(rename = "T")]
     time: i64,
+    /// The trade id, `-1` until the order trades.
+    t: i64,
 }
 
 /// Parses one message. Instruments come from [`instruments::by_symbol`].
@@ -170,26 +185,19 @@ fn execution(r: Report) -> Result<Update, ParseError> {
         "REJECTED" => ExecEvent::Reject(order_id, RejectReason::Venue(r.r)),
         "EXPIRED" => ExecEvent::Expired(listed.instrument, order_id),
         "TRADE" => {
-            let side = match r.side.as_str() {
-                "BUY" => Side::Buy,
-                "SELL" => Side::Sell,
-                _ => return Err(invalid("S", r.side)),
-            };
-            let quantity: Quantity = decimal("l", &r.l)?;
-            let quantity = NonZeroQuantity::new(quantity).ok_or_else(|| invalid("l", r.l))?;
             let fill = Fill::new(
                 order_id,
                 time("T", r.time)?,
                 listed.instrument,
-                side,
-                quantity,
+                side("S", &r.side)?,
+                non_zero("l", &r.l)?,
                 decimal::<Price>("L", &r.last_price)?,
             );
             let asset = r
                 .fee_asset
                 .ok_or_else(|| invalid("N", "null".to_string()))?;
             let fee = Fee { amount: r.n, asset };
-            return Ok(Update::Fill { fill, fee });
+            return Ok(Update::Fill(Trade { id: r.t, fill, fee }));
         }
         _ => {
             return Err(ParseError::Unhandled {
@@ -201,11 +209,11 @@ fn execution(r: Report) -> Result<Update, ParseError> {
     Ok(Update::Exec(event))
 }
 
-fn invalid(field: &'static str, value: String) -> ParseError {
+pub(crate) fn invalid(field: &'static str, value: String) -> ParseError {
     ParseError::Invalid { field, value }
 }
 
-fn decimal<D: std::str::FromStr<Err = ParseDecimalError>>(
+pub(crate) fn decimal<D: std::str::FromStr<Err = ParseDecimalError>>(
     field: &'static str,
     value: &str,
 ) -> Result<D, ParseError> {
@@ -216,8 +224,22 @@ fn decimal<D: std::str::FromStr<Err = ParseDecimalError>>(
     })
 }
 
-fn time(field: &'static str, millis: i64) -> Result<Timestamp, ParseError> {
+pub(crate) fn time(field: &'static str, millis: i64) -> Result<Timestamp, ParseError> {
     Timestamp::from_millisecond(millis).map_err(|_| ParseError::Time { field, millis })
+}
+
+pub(crate) fn side(field: &'static str, value: &str) -> Result<Side, ParseError> {
+    match value {
+        "BUY" => Ok(Side::Buy),
+        "SELL" => Ok(Side::Sell),
+        _ => Err(invalid(field, value.to_string())),
+    }
+}
+
+/// A traded quantity: zero is a trade of nothing.
+pub(crate) fn non_zero(field: &'static str, value: &str) -> Result<NonZeroQuantity, ParseError> {
+    let quantity: Quantity = decimal(field, value)?;
+    NonZeroQuantity::new(quantity).ok_or_else(|| invalid(field, value.to_string()))
 }
 
 #[cfg(test)]
@@ -239,26 +261,26 @@ mod tests {
     }
 
     #[test]
-    fn a_trade_is_a_fill_with_its_fee() {
-        let Update::Fill { fill, fee } = parse(TRADE).expect("parses") else {
+    fn a_trade_is_a_fill_with_its_id_and_fee() {
+        let Update::Fill(trade) = parse(TRADE).expect("parses") else {
             panic!("expected a fill");
         };
         assert_eq!(
-            fill,
-            Fill::new(
-                id(),
-                Timestamp::from_millisecond(1_795_711_130_230).unwrap(),
-                instruments::btc_usdt().instrument,
-                Side::Buy,
-                NonZeroQuantity::new("0.0001".parse().unwrap()).unwrap(),
-                Price::from_str_unchecked("60440.01"),
-            )
-        );
-        assert_eq!(
-            fee,
-            Fee {
-                amount: "0.00000010".to_string(),
-                asset: "BTC".to_string()
+            trade,
+            Trade {
+                id: 356_323_120,
+                fill: Fill::new(
+                    id(),
+                    Timestamp::from_millisecond(1_795_711_130_230).unwrap(),
+                    instruments::btc_usdt().instrument,
+                    Side::Buy,
+                    NonZeroQuantity::new("0.0001".parse().unwrap()).unwrap(),
+                    Price::from_str_unchecked("60440.01"),
+                ),
+                fee: Fee {
+                    amount: "0.00000010".to_string(),
+                    asset: "BTC".to_string()
+                },
             }
         );
     }
