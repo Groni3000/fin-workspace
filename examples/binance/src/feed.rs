@@ -123,12 +123,13 @@ pub fn streams(env: Env) -> Result<WebsocketStreamsHandle, ConfigBuildError> {
 
 /// Sends the 1-second candles of `symbol` (as Binance spells it, e.g. `BTCUSDT`) until `stop`
 /// completes, `events` is closed, or [`Watchdog::give_up`] passes without a candle. Replaces the
-/// connection when [`Watchdog`] says so.
-pub async fn run(
+/// connection when [`Watchdog`] says so. `events` may carry more than candles: anything a
+/// [`FeedEvent`] turns into.
+pub async fn run<T: From<FeedEvent>>(
     streams: &WebsocketStreamsHandle,
     symbol: &str,
     watchdog: Watchdog,
-    events: &Sender<FeedEvent>,
+    events: &Sender<T>,
     stop: impl Future<Output = ()>,
 ) {
     let mut stop = pin!(stop);
@@ -162,13 +163,13 @@ pub async fn run(
         };
         let blind = last_candle.elapsed();
         if blind >= watchdog.give_up {
-            let _ = events.send(FeedEvent::Lost { blind, reason });
+            let _ = events.send(FeedEvent::Lost { blind, reason }.into());
             return;
         }
         let after = backoff;
         backoff = (backoff * 2).min(watchdog.backoff_max);
         if events
-            .send(FeedEvent::Reconnecting { reason, after })
+            .send(FeedEvent::Reconnecting { reason, after }.into())
             .is_err()
         {
             return;
@@ -201,10 +202,10 @@ async fn connect(
 
 /// Passes candles on until the connection has to be replaced, and says why. `None`: `events`
 /// is closed.
-async fn watch(
+async fn watch<T: From<FeedEvent>>(
     sdk_events: &mut UnboundedReceiver<WebsocketEvent>,
     silence: Duration,
-    events: &Sender<FeedEvent>,
+    events: &Sender<T>,
     tracker: &mut GapTracker,
     last_candle: &mut Instant,
 ) -> Option<Reason> {
@@ -221,7 +222,7 @@ async fn watch(
                     deadline = *last_candle + silence;
                     match tracker.see(k.candle.timestamp()) {
                         Seen::Next => {}
-                        Seen::AfterGap(gap) => events.send(FeedEvent::Gap(gap)).ok()?,
+                        Seen::AfterGap(gap) => events.send(FeedEvent::Gap(gap).into()).ok()?,
                         Seen::Repeat => continue,
                     }
                     FeedEvent::Kline(k)
@@ -234,6 +235,6 @@ async fn watch(
             // The SDK reconnects by itself after the rest.
             _ => continue,
         };
-        events.send(out).ok()?;
+        events.send(out.into()).ok()?;
     }
 }

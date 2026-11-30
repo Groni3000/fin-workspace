@@ -107,10 +107,11 @@ impl Display for Reason {
 
 /// Sends the account's events until `stop` completes, `events` is closed, or
 /// [`Watchdog::give_up`] passes without a subscription. `api` signs with the account's keys.
-pub async fn run(
+/// `events` may carry more than the account's events: anything a [`UserEvent`] turns into.
+pub async fn run<T: From<UserEvent>>(
     api: &WebsocketApiHandle,
     watchdog: Watchdog,
-    events: &Sender<UserEvent>,
+    events: &Sender<T>,
     stop: impl Future<Output = ()>,
 ) {
     let mut stop = pin!(stop);
@@ -126,7 +127,7 @@ pub async fn run(
             Ok((connection, mut sdk_events)) => {
                 alive = Instant::now();
                 backoff = watchdog.backoff_min;
-                let ended = match events.send(UserEvent::Subscribed) {
+                let ended = match events.send(UserEvent::Subscribed.into()) {
                     Err(_) => None,
                     Ok(()) => tokio::select! {
                         ended = watch(&connection, &mut sdk_events, watchdog.check_every, events, &mut alive) => ended,
@@ -145,13 +146,13 @@ pub async fn run(
         };
         let blind = alive.elapsed();
         if blind >= watchdog.give_up {
-            let _ = events.send(UserEvent::Lost { blind, reason });
+            let _ = events.send(UserEvent::Lost { blind, reason }.into());
             return;
         }
         let after = backoff;
         backoff = (backoff * 2).min(watchdog.backoff_max);
         if events
-            .send(UserEvent::Reconnecting { reason, after })
+            .send(UserEvent::Reconnecting { reason, after }.into())
             .is_err()
         {
             return;
@@ -214,11 +215,11 @@ async fn check(connection: &WebsocketApi, within: Duration) -> Result<(), Reason
 
 /// Passes updates on until the connection has to be replaced, and says why. `None`: `events`
 /// is closed.
-async fn watch(
+async fn watch<T: From<UserEvent>>(
     connection: &WebsocketApi,
     sdk_events: &mut UnboundedReceiver<WebsocketEvent>,
     check_every: Duration,
-    events: &Sender<UserEvent>,
+    events: &Sender<T>,
     alive: &mut Instant,
 ) -> Option<Reason> {
     let mut checks = interval_at(Instant::now() + check_every, check_every);
@@ -249,6 +250,6 @@ async fn watch(
             }
             WebsocketEvent::Open | WebsocketEvent::Ping | WebsocketEvent::Pong => continue,
         };
-        events.send(out).ok()?;
+        events.send(out.into()).ok()?;
     }
 }

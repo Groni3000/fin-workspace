@@ -139,7 +139,7 @@ async fn updates_are_passed_on_and_the_rest_left_out() {
     );
     let event = feed.next_event().await;
     assert!(
-        matches!(event, UserEvent::Update(Update::Fill(_))),
+        matches!(event, UserEvent::Update(Update::Fill { .. })),
         "{event:?}"
     );
     let event = feed.next_event().await;

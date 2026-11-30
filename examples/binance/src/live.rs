@@ -1,103 +1,207 @@
-//! The engine's event source for a live run: the candles of one symbol from [`feed`].
+//! The engine's event source for a live run: the candles of one symbol from [`feed`], and our
+//! orders through [`executor`].
 //!
 //! A candle's event is stamped with the candle's own time, its open time, as a backtest
-//! stamps it, so live and backtest runs over the same candles line up.
+//! stamps it, so live and backtest runs over the same candles line up. A report on an order is
+//! stamped with Binance's time for it. Candles and reports aren't ordered with each other: an
+//! event older than the last one goes out at the last one's time.
 
+use std::collections::VecDeque;
 use std::fmt::{self, Display};
 
+use binance_sdk::spot::rest_api::RestApi;
+use binance_sdk::spot::websocket_api::WebsocketApiHandle;
 use binance_sdk::spot::websocket_streams::WebsocketStreamsHandle;
 use engine::event::{Event, EventSource, Kind};
 use mdata::ohlcv::Ohlcv;
 use mdata::{HasTimestamp, HasVolume, Tagged};
 use oms::protocol::{Request, RequestSink};
-use tokio::sync::mpsc::UnboundedReceiver;
 use tradeprim::volume::Volume;
 
 use crate::bridge::{self, Bridge};
-use crate::feed::{self, FeedEvent, Watchdog};
-use crate::kline::ParseError;
+use crate::executor::{self, Executor, Out, Reply, ToVenue};
+use crate::feed::{self, FeedEvent};
+use crate::orders::{self, BoxError};
+use crate::profile::Profile;
+use crate::user_feed::{self, UserEvent};
 
-/// Hands out the candles of one symbol as the feed delivers them.
+/// Everything the bridge thread sends.
+enum Incoming {
+    Market(FeedEvent),
+    User(UserEvent),
+    Venue(Reply),
+}
+
+impl From<FeedEvent> for Incoming {
+    fn from(event: FeedEvent) -> Self {
+        Self::Market(event)
+    }
+}
+
+impl From<UserEvent> for Incoming {
+    fn from(event: UserEvent) -> Self {
+        Self::User(event)
+    }
+}
+
+impl From<Reply> for Incoming {
+    fn from(reply: Reply) -> Self {
+        Self::Venue(reply)
+    }
+}
+
+/// The connections a live run needs: market data, the user data stream, and REST for orders.
+pub struct Venue {
+    pub streams: WebsocketStreamsHandle,
+    pub api: WebsocketApiHandle,
+    pub client: RestApi,
+}
+
+impl Venue {
+    /// The venue behind a profile, signed with its keys.
+    pub fn new(profile: &Profile) -> Result<Self, BoxError> {
+        Ok(Self {
+            streams: feed::streams(profile.env)?,
+            api: profile.env.ws_api(profile.ws_api_builder().build()?),
+            client: orders::trading_client(profile)?,
+        })
+    }
+}
+
+/// Hands out the candles of one symbol as the feed delivers them, and what happens to our
+/// orders.
 ///
 /// - Candles without trades are skipped: they repeat the last price.
 /// - A message that doesn't parse is a [`Kind::FeedError`] at the current time.
 /// - Gaps and reconnects are logged, nothing more.
-/// - [`FeedEvent::Lost`] panics: without market data the run can't go on.
+/// - [`FeedEvent::Lost`] and [`UserEvent::Lost`] panic: without market data, or without the
+///   stream that follows our orders, the run can't go on.
 ///
-/// Dropping it stops the feed.
+/// Dropping it stops the feeds.
 pub struct LiveQueue {
-    bridge: Bridge<FeedEvent, ()>,
+    bridge: Bridge<Incoming, ToVenue>,
+    executor: Executor,
+    ready: VecDeque<(i64, Kind<Tagged<Ohlcv>>)>,
     /// The time of the last event, ns.
     now: i64,
 }
 
 impl LiveQueue {
-    /// Starts the feed of `symbol` (as Binance spells it, e.g. `BTCUSDT`) on a thread of its own.
+    /// Starts the feed of `symbol` (as Binance spells it, e.g. `BTCUSDT`), the account's user
+    /// data feed and the executor, on a thread of their own.
     pub fn start(
-        streams: WebsocketStreamsHandle,
+        venue: Venue,
         symbol: String,
-        watchdog: Watchdog,
+        market: feed::Watchdog,
+        user: user_feed::Watchdog,
     ) -> std::io::Result<Self> {
-        let bridge = bridge::spawn(move |events, _: UnboundedReceiver<()>| async move {
-            let forever = std::future::pending();
-            feed::run(&streams, &symbol, watchdog, &events, forever).await;
+        let Venue {
+            streams,
+            api,
+            client,
+        } = venue;
+        let bridge = bridge::spawn(move |events, requests| async move {
+            let forever = std::future::pending::<()>;
+            tokio::join!(
+                feed::run(&streams, &symbol, market, &events, forever()),
+                user_feed::run(&api, user, &events, forever()),
+                executor::serve(&client, requests, &events),
+            );
         })?;
-        Ok(Self { bridge, now: 0 })
+        Ok(Self {
+            bridge,
+            executor: Executor::new(),
+            ready: VecDeque::new(),
+            now: 0,
+        })
+    }
+
+    fn on_market(&mut self, event: FeedEvent) {
+        match event {
+            FeedEvent::Kline(k) => {
+                if k.candle.volume() == Volume::ZERO {
+                    return;
+                }
+                let ts = i64::try_from(k.candle.timestamp().as_nanosecond())
+                    .expect("a candle time within the i64-nanosecond range (years 1677..2262)");
+                self.ready.push_back((ts, Kind::MarketData(k.candle)));
+            }
+            FeedEvent::Invalid { raw, error } => {
+                let error = Box::new(Invalid { raw, error });
+                self.ready.push_back((self.now, Kind::FeedError(error)));
+            }
+            FeedEvent::Gap(gap) => {
+                tracing::warn!(from = %gap.from, until = %gap.until, "candles missed");
+            }
+            FeedEvent::Reconnecting { reason, after } => {
+                tracing::warn!(%reason, after = ?after, "reconnecting");
+            }
+            FeedEvent::Lost { blind, reason } => {
+                panic!("market data lost: no candle for {blind:?}; the last attempt: {reason}")
+            }
+        }
+    }
+
+    /// The executor's events go out next; its requests go to Binance.
+    fn take(&mut self, out: Out) {
+        for (ts, event) in out.events {
+            self.ready.push_back((ts, Kind::Exec(event)));
+        }
+        for request in out.requests {
+            if let Err(request) = self.bridge.send(request) {
+                panic!("the bridge thread has ended, cannot send {request:?}");
+            }
+        }
     }
 }
 
 impl EventSource for LiveQueue {
     type Record = Tagged<Ohlcv>;
 
-    /// Blocks until there is something for the engine. `None` if the feed's thread has ended
+    /// Blocks until there is something for the engine. `None` if the bridge thread has ended
     /// without saying why (it panicked; dropping the queue resumes the panic).
     fn next_event(&mut self) -> Option<Event<Tagged<Ohlcv>>> {
         loop {
-            match self.bridge.recv().ok()? {
-                FeedEvent::Kline(k) => {
-                    if k.candle.volume() == Volume::ZERO {
-                        continue;
-                    }
-                    // Candles come in order: the feed drops repeats.
-                    self.now = i64::try_from(k.candle.timestamp().as_nanosecond())
-                        .expect("a candle time within the i64-nanosecond range (years 1677..2262)");
-                    return Some(Event::new(self.now, Kind::MarketData(k.candle)));
-                }
-                FeedEvent::Invalid { raw, error } => {
-                    let error = Box::new(Invalid { raw, error });
-                    return Some(Event::new(self.now, Kind::FeedError(error)));
-                }
-                FeedEvent::Gap(gap) => {
-                    tracing::warn!(from = %gap.from, until = %gap.until, "candles missed");
-                }
-                FeedEvent::Reconnecting { reason, after } => {
-                    tracing::warn!(%reason, after = ?after, "reconnecting");
-                }
-                FeedEvent::Lost { blind, reason } => {
-                    panic!("market data lost: no candle for {blind:?}; the last attempt: {reason}")
-                }
+            if let Some((ts, kind)) = self.ready.pop_front() {
+                self.now = self.now.max(ts);
+                return Some(Event::new(self.now, kind));
             }
+            let mut out = Out::default();
+            match self.bridge.recv().ok()? {
+                Incoming::Market(event) => self.on_market(event),
+                Incoming::User(UserEvent::Invalid { raw, error }) => {
+                    let error = Box::new(Invalid { raw, error });
+                    self.ready.push_back((self.now, Kind::FeedError(error)));
+                }
+                Incoming::User(event) => self.executor.on_user(event, &mut out),
+                Incoming::Venue(reply) => self.executor.on_reply(self.now, reply, &mut out),
+            }
+            self.take(out);
         }
     }
 }
 
+/// Orders go to Binance at once; what becomes of them comes back through
+/// [`LiveQueue::next_event`].
 impl RequestSink for LiveQueue {
     fn submit(&mut self, req: Request) {
-        panic!("no executor yet, cannot handle {req:?}")
+        let mut out = Out::default();
+        self.executor.submit(self.now, req, &mut out);
+        self.take(out);
     }
 }
 
-/// A message from the feed that didn't parse.
+/// A message from a feed that didn't parse.
 #[derive(Debug)]
-struct Invalid {
+struct Invalid<E> {
     raw: String,
-    error: ParseError,
+    error: E,
 }
 
-impl Display for Invalid {
+impl<E: Display> Display for Invalid<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "invalid message {:?}: {}", self.raw, self.error)
     }
 }
 
-impl std::error::Error for Invalid {}
+impl<E: fmt::Debug + Display> std::error::Error for Invalid<E> {}

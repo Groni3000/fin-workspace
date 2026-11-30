@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod bridge;
+pub mod executor;
 pub mod feed;
 pub mod gap;
 pub mod instruments;

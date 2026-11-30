@@ -27,10 +27,11 @@ use crate::instruments;
 
 #[derive(Debug)]
 pub enum Update {
-    /// One of our orders was accepted (`NEW`), turned down (`REJECTED`) or expired (`EXPIRED`).
-    Exec(ExecEvent),
-    /// One of our orders traded.
-    Fill(Trade),
+    /// One of our orders was accepted (`NEW`), turned down (`REJECTED`) or expired (`EXPIRED`),
+    /// `at` Binance's transaction time (`T`).
+    Exec { event: ExecEvent, at: Timestamp },
+    /// One of our orders traded. `order_filled`: nothing of it is left (`X` is `FILLED`).
+    Fill { trade: Trade, order_filled: bool },
     /// An order that isn't ours: its client id is not an [`OrderId`] (placed in Binance's app,
     /// say).
     Foreign { client_id: String },
@@ -149,6 +150,9 @@ struct Report {
     side: String,
     /// The execution type: what just happened.
     x: String,
+    /// The order's status after it.
+    #[serde(rename = "X")]
+    status: String,
     /// The reject reason, `NONE` unless rejected.
     r: String,
     /// The last trade's quantity.
@@ -202,7 +206,12 @@ fn execution(r: Report) -> Result<Update, ParseError> {
                 .fee_asset
                 .ok_or_else(|| invalid("N", "null".to_string()))?;
             let fee = Fee { amount: r.n, asset };
-            return Ok(Update::Fill(Trade { id: r.t, fill, fee }));
+            let trade = Trade { id: r.t, fill, fee };
+            let order_filled = r.status == "FILLED";
+            return Ok(Update::Fill {
+                trade,
+                order_filled,
+            });
         }
         _ => {
             return Err(ParseError::Unhandled {
@@ -211,7 +220,10 @@ fn execution(r: Report) -> Result<Update, ParseError> {
             });
         }
     };
-    Ok(Update::Exec(event))
+    Ok(Update::Exec {
+        event,
+        at: time("T", r.time)?,
+    })
 }
 
 pub(crate) fn invalid(field: &'static str, value: String) -> ParseError {
@@ -267,7 +279,11 @@ mod tests {
 
     #[test]
     fn a_trade_is_a_fill_with_its_id_and_fee() {
-        let Update::Fill(trade) = parse(TRADE).expect("parses") else {
+        let Update::Fill {
+            trade,
+            order_filled: true,
+        } = parse(TRADE).expect("parses")
+        else {
             panic!("expected a fill");
         };
         assert_eq!(
@@ -296,7 +312,7 @@ mod tests {
             with_execution("REJECTED").replace(r#""r":"NONE""#, r#""r":"INSUFFICIENT_BALANCES""#);
         let update = parse(&raw).expect("parses");
         assert!(
-            matches!(&update, Update::Exec(ExecEvent::Reject(o, RejectReason::Venue(r))) if *o == id() && r == "INSUFFICIENT_BALANCES"),
+            matches!(&update, Update::Exec { event: ExecEvent::Reject(o, RejectReason::Venue(r)), .. } if *o == id() && r == "INSUFFICIENT_BALANCES"),
             "{update:?}"
         );
     }
@@ -305,7 +321,7 @@ mod tests {
     fn an_expiry_names_the_instrument() {
         let update = parse(&with_execution("EXPIRED")).expect("parses");
         assert!(
-            matches!(&update, Update::Exec(ExecEvent::Expired(i, o)) if *i == instruments::btc_usdt().instrument && *o == id()),
+            matches!(&update, Update::Exec { event: ExecEvent::Expired(i, o), .. } if *i == instruments::btc_usdt().instrument && *o == id()),
             "{update:?}"
         );
     }

@@ -9,10 +9,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use binance_example::feed::{self, Watchdog};
+use binance_example::feed;
 use binance_example::instruments;
-use binance_example::live::LiveQueue;
+use binance_example::live::{LiveQueue, Venue};
 use binance_example::profile::Profile;
+use binance_example::user_feed;
 use engine::event::{Event, Kind};
 use engine::event_loop::run;
 use engine::strategy::Traded;
@@ -49,13 +50,19 @@ fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let listed: Vec<_> = instruments::all().iter().map(|l| l.symbol).collect();
         return Err(format!("{symbol} is not listed; listed: {}", listed.join(", ")).into());
     }
-    let env = Profile::load(Path::new(PROFILES), &name)?.env;
+    let profile = Profile::load(Path::new(PROFILES), &name)?;
+    let env = profile.env;
 
     let clock = SimClock::new();
     telemetry::init(clock.clone(), LOGS, &format!("watch-{name}"))?;
     println!("{symbol} on {name} ({env:?}); logs in {LOGS}");
 
-    let mut queue = LiveQueue::start(feed::streams(env)?, symbol, Watchdog::default())?;
+    let mut queue = LiveQueue::start(
+        Venue::new(&profile)?,
+        symbol,
+        feed::Watchdog::default(),
+        user_feed::Watchdog::default(),
+    )?;
     run(
         &mut queue,
         &mut Watcher::default(),

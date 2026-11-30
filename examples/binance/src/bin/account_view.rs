@@ -232,15 +232,24 @@ impl View {
                 self.subscribed_before = true;
             }
             UserEvent::Update(update) => match update {
-                Update::Exec(ExecEvent::Ack(id)) => self.log(Kind::Accepted, id.to_string()),
-                Update::Exec(ExecEvent::Reject(id, reason)) => {
+                Update::Exec {
+                    event: ExecEvent::Ack(id),
+                    ..
+                } => self.log(Kind::Accepted, id.to_string()),
+                Update::Exec {
+                    event: ExecEvent::Reject(id, reason),
+                    ..
+                } => {
                     self.log(Kind::Rejected, format!("{id}: {reason:?}"));
                 }
-                Update::Exec(ExecEvent::Expired(instrument, id)) => {
+                Update::Exec {
+                    event: ExecEvent::Expired(instrument, id),
+                    ..
+                } => {
                     self.log(Kind::Expired, format!("{id} on {}", symbol(instrument)));
                 }
-                Update::Exec(other) => self.log(Kind::Invalid, format!("{other:?}")),
-                Update::Fill(trade) => self.log(Kind::Fill(trade.fill.side()), fill(&trade)),
+                Update::Exec { event: other, .. } => self.log(Kind::Invalid, format!("{other:?}")),
+                Update::Fill { trade, .. } => self.log(Kind::Fill(trade.fill.side()), fill(&trade)),
                 Update::Foreign { client_id } => {
                     self.log(
                         Kind::Foreign,
