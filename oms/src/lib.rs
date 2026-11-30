@@ -35,3 +35,9 @@ impl std::str::FromStr for OrderId {
         Uuid::try_parse(s).map(Self)
     }
 }
+
+impl std::fmt::Display for OrderId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.hyphenated().fmt(f)
+    }
+}
