@@ -236,7 +236,7 @@ async fn watch(
         };
         let out = match event {
             WebsocketEvent::Message(raw) => match user_stream::parse(&raw) {
-                // Balances, and the answers to our own requests.
+                // The answers to our own requests.
                 Ok(Update::Other) => continue,
                 Ok(Update::Terminated) => return Some(Reason::Terminated),
                 Ok(Update::ServerShutdown) => return Some(Reason::ServerShutdown),

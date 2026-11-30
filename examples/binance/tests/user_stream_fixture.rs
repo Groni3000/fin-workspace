@@ -24,7 +24,7 @@ fn summary(recording: &str) -> Vec<String> {
                 fee.amount,
                 fee.asset
             ),
-            Update::Other => "other".to_string(),
+            Update::Balances => "balances".to_string(),
             other => panic!("unexpected {other:?}"),
         })
         .collect()
@@ -37,10 +37,10 @@ fn a_round_trip_reads_as_ack_fill_ack_fill() {
         [
             "ack OrderId(01a218b9-59f3-763a-8883-00e35b195ca4)",
             "fill #356323120 OrderId(01a218b9-59f3-763a-8883-00e35b195ca4) Buy 0.0001 @ 60440.01 at 2026-11-26T16:38:50.23Z, fee 0.00000010 BTC",
-            "other",
+            "balances",
             "ack OrderId(01a218b9-5e50-7765-9ec9-1a203f5ab239)",
             "fill #356323121 OrderId(01a218b9-5e50-7765-9ec9-1a203f5ab239) Sell 0.0001 @ 60440 at 2026-11-26T16:38:51.346Z, fee 0.00604400 USDT",
-            "other",
+            "balances",
         ]
     );
 }
@@ -55,7 +55,7 @@ fn a_partial_fill_is_one_fill_per_trade() {
             "ack OrderId(01a218d5-e90e-704f-82b3-d793d8befbaa)",
             "fill #43765 OrderId(01a218d5-e90e-704f-82b3-d793d8befbaa) Sell 0.00055 @ 55193.76 at 2026-11-26T17:10:02.035Z, fee 0.00000000 EUR",
             "fill #43766 OrderId(01a218d5-e90e-704f-82b3-d793d8befbaa) Sell 0.00945 @ 55188.24 at 2026-11-26T17:10:02.035Z, fee 0.00000000 EUR",
-            "other",
+            "balances",
         ]
     );
 }

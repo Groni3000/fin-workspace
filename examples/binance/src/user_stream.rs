@@ -40,7 +40,9 @@ pub enum Update {
     /// Binance will close this connection soon (`serverShutdown`). Its shape comes from the
     /// SDK, which watches for it; not seen for real.
     ServerShutdown,
-    /// Anything else: balances, replies to requests.
+    /// Some of the account's balances changed (`outboundAccountPosition`, after each trade).
+    Balances,
+    /// Anything else: replies to requests.
     Other,
 }
 
@@ -132,6 +134,8 @@ enum Event {
     Terminated,
     #[serde(rename = "serverShutdown")]
     ServerShutdown,
+    #[serde(rename = "outboundAccountPosition")]
+    Balances,
     #[serde(other)]
     Other,
 }
@@ -171,6 +175,7 @@ pub fn parse(raw: &str) -> Result<Update, ParseError> {
         Some(Event::Execution(report)) => execution(*report),
         Some(Event::Terminated) => Ok(Update::Terminated),
         Some(Event::ServerShutdown) => Ok(Update::ServerShutdown),
+        Some(Event::Balances) => Ok(Update::Balances),
         Some(Event::Other) | None => Ok(Update::Other),
     }
 }
@@ -345,6 +350,13 @@ mod tests {
             parse(raw).expect("parses"),
             Update::ServerShutdown
         ));
+    }
+
+    /// Recorded on demo after a buy (`tests/fixtures/demo-round_trip_2-user_stream.jsonl`).
+    #[test]
+    fn balances_changed() {
+        let raw = r#"{"subscriptionId":0,"event":{"e":"outboundAccountPosition","E":1796064541050,"u":1796064541045,"B":[{"a":"BTC","f":"0.05005960","l":"0.00000000"},{"a":"BNB","f":"0.00000000","l":"0.00000000"},{"a":"USDT","f":"1963.22655644","l":"0.00000000"}]}}"#;
+        assert!(matches!(parse(raw).expect("parses"), Update::Balances));
     }
 
     #[test]

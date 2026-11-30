@@ -121,6 +121,7 @@ async fn subscribed(server: &mut Server, feed: &mut Feed) -> Connection {
     connection
 }
 
+/// The replies to the feed's own requests are left out.
 #[tokio::test(flavor = "current_thread")]
 async fn updates_are_passed_on_and_the_rest_left_out() {
     let mut server = Server::start().await;
@@ -131,6 +132,11 @@ async fn updates_are_passed_on_and_the_rest_left_out() {
     first.send(Command::Send(balances.to_string()));
     first.send(Command::Send(recorded_fill()));
     first.send(Command::Send("not json".to_string()));
+    let event = feed.next_event().await;
+    assert!(
+        matches!(event, UserEvent::Update(Update::Balances)),
+        "{event:?}"
+    );
     let event = feed.next_event().await;
     assert!(
         matches!(event, UserEvent::Update(Update::Fill(_))),
