@@ -3,10 +3,15 @@
 mod log_lines;
 
 use binance_example::instruments;
-use binance_example::rms::BinanceRms;
+use binance_example::rms::{BinanceRms, Observed};
+use foldhash::HashMap;
+use oms::desired::Desired;
+use oms::manager::Oms;
 use oms::portfolio::Portfolio;
+use oms::protocol::{Request, RequestSink};
 use oms::rms::{NaiveRms, Rms};
 use tradeprim::position::{NonZeroQuantity, Position};
+use tradeprim::price::Price;
 
 fn qty(q: &str) -> NonZeroQuantity {
     NonZeroQuantity::new(q.parse().unwrap()).unwrap()
@@ -15,7 +20,12 @@ fn qty(q: &str) -> NonZeroQuantity {
 /// Logged as it starts and as it stops, not on every event: the OMS asks on each one.
 #[test]
 fn a_short_wish_is_logged_as_it_starts_and_stops() {
-    let rms = BinanceRms::new(NaiveRms, instruments::all().to_vec());
+    let rms = BinanceRms::new(
+        NaiveRms,
+        instruments::all().to_vec(),
+        Observed::default(),
+        None,
+    );
     let btc = instruments::btc_usdt().instrument;
     let lines = log_lines::lines(|| {
         for want in [
@@ -37,4 +47,48 @@ fn a_short_wish_is_logged_as_it_starts_and_stops() {
             "WARN short wanted on spot, kept at zero",
         ]
     );
+}
+
+/// Logged as it starts, as its reason changes and as it stops.
+#[test]
+fn refusals_are_logged_as_they_start_change_and_stop() {
+    let btc = instruments::btc_usdt().instrument;
+    let observed = Observed::default();
+    let min = Some("0.01".parse().unwrap());
+    let rms = BinanceRms::new(NaiveRms, instruments::all().to_vec(), observed.clone(), min);
+    let buy = || {
+        let mut desired = Desired::new();
+        desired.set_desired_position(Position::Long(qty("0.001")));
+        let wanted = HashMap::from_iter([(btc, desired)]);
+        let mut sink = Sent::default();
+        Oms::default().reconcile(&wanted, &Portfolio::new(), &rms, &mut sink);
+        sink.0.len()
+    };
+    let lines = log_lines::lines(|| {
+        assert_eq!(buy(), 0);
+        assert_eq!(buy(), 0);
+        observed.set_bnb("0.01".parse().unwrap());
+        assert_eq!(buy(), 0);
+        observed.set_price(btc, Price::from_str_unchecked("58000"));
+        assert_eq!(buy(), 1);
+        assert_eq!(buy(), 1);
+    });
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("orders")).collect();
+    assert_eq!(
+        ours,
+        [
+            "WARN orders refused: BNB below the minimum, a buy's fee would come out of what it buys",
+            "WARN orders refused: no price seen yet",
+            "INFO orders approved again",
+        ]
+    );
+}
+
+#[derive(Default)]
+struct Sent(Vec<Request>);
+
+impl RequestSink for Sent {
+    fn submit(&mut self, req: Request) {
+        self.0.push(req);
+    }
 }

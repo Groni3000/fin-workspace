@@ -14,7 +14,7 @@ use binance_sdk::spot::websocket_api::WebsocketApiHandle;
 use binance_sdk::spot::websocket_streams::WebsocketStreamsHandle;
 use engine::event::{Event, EventSource, Kind};
 use mdata::ohlcv::Ohlcv;
-use mdata::{HasTimestamp, HasVolume, Tagged};
+use mdata::{HasInstrument, HasLastPrice, HasTimestamp, HasVolume, Tagged};
 use oms::protocol::{Request, RequestSink};
 use tradeprim::volume::Volume;
 
@@ -23,7 +23,9 @@ use crate::executor::{self, Executor, Out, Reply, ToVenue};
 use crate::feed::{self, FeedEvent};
 use crate::orders::{self, BoxError};
 use crate::profile::Profile;
+use crate::rms::Observed;
 use crate::user_feed::{self, UserEvent};
+use crate::user_stream::Update;
 
 /// Everything the bridge thread sends.
 enum Incoming {
@@ -81,6 +83,8 @@ impl Venue {
 pub struct LiveQueue {
     bridge: Bridge<Incoming, ToVenue>,
     executor: Executor,
+    /// The last price of each instrument and the free BNB, for the RMS.
+    observed: Observed,
     ready: VecDeque<(i64, Kind<Tagged<Ohlcv>>)>,
     /// The time of the last event, ns.
     now: i64,
@@ -88,12 +92,14 @@ pub struct LiveQueue {
 
 impl LiveQueue {
     /// Starts the feed of `symbol` (as Binance spells it, e.g. `BTCUSDT`), the account's user
-    /// data feed and the executor, on a thread of their own.
+    /// data feed and the executor, on a thread of their own. What the RMS needs of what they
+    /// bring goes into `observed`.
     pub fn start(
         venue: Venue,
         symbol: String,
         market: feed::Watchdog,
         user: user_feed::Watchdog,
+        observed: Observed,
     ) -> std::io::Result<Self> {
         let Venue {
             streams,
@@ -111,6 +117,7 @@ impl LiveQueue {
         Ok(Self {
             bridge,
             executor: Executor::new(),
+            observed,
             ready: VecDeque::new(),
             now: 0,
         })
@@ -122,6 +129,8 @@ impl LiveQueue {
                 if k.candle.volume() == Volume::ZERO {
                     return;
                 }
+                self.observed
+                    .set_price(k.candle.instrument(), k.candle.last_price());
                 let ts = i64::try_from(k.candle.timestamp().as_nanosecond())
                     .expect("a candle time within the i64-nanosecond range (years 1677..2262)");
                 self.ready.push_back((ts, Kind::MarketData(k.candle)));
@@ -172,6 +181,9 @@ impl EventSource for LiveQueue {
                 Incoming::User(UserEvent::Invalid { raw, error }) => {
                     let error = Box::new(Invalid { raw, error });
                     self.ready.push_back((self.now, Kind::FeedError(error)));
+                }
+                Incoming::User(UserEvent::Update(Update::Balances(free))) => {
+                    self.observed.on_balances(&free);
                 }
                 Incoming::User(event) => self.executor.on_user(event, &mut out),
                 Incoming::Venue(reply) => self.executor.on_reply(self.now, reply, &mut out),

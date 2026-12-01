@@ -13,6 +13,7 @@ use binance_example::feed;
 use binance_example::instruments;
 use binance_example::live::{LiveQueue, Venue};
 use binance_example::profile::Profile;
+use binance_example::rms::Observed;
 use binance_example::user_feed;
 use engine::event::{Event, Kind};
 use engine::event_loop::run;
@@ -62,6 +63,7 @@ fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         symbol,
         feed::Watchdog::default(),
         user_feed::Watchdog::default(),
+        Observed::default(),
     )?;
     run(
         &mut queue,

@@ -44,6 +44,8 @@ events. What the executor keeps is what the OMS doesn't know:
 | the orders this run sent           | the stream reports every order of the account: another tool's trades must not move our position |
 | for each: symbol, the REST answer, the subscription it was sent in | what to look up after a reconnect, and how             |
 
+- The queue also keeps what the RMS needs and the portfolio doesn't hold: each instrument's last
+  price and the free BNB (`rms::Observed`).
 - The main thread runs the same `run` loop as a backtest. `submit` only puts the request in a
   channel; the OMS never waits on the network.
 - The bridge thread runs everything that talks to Binance: both feeds and the executor's REST

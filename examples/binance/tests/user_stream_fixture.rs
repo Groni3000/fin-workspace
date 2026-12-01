@@ -31,7 +31,7 @@ fn summary(recording: &str) -> Vec<String> {
                 fee.asset,
                 if order_filled { ", order filled" } else { "" }
             ),
-            Update::Balances => "balances".to_string(),
+            Update::Balances(_) => "balances".to_string(),
             other => panic!("unexpected {other:?}"),
         })
         .collect()

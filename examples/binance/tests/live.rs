@@ -7,6 +7,7 @@ use std::time::Duration;
 use binance_example::feed::Watchdog;
 use binance_example::instruments;
 use binance_example::live::{LiveQueue, Venue};
+use binance_example::rms::Observed;
 use binance_example::user_feed;
 use binance_sdk::config::{
     ConfigurationRestApi, ConfigurationWebsocketApi, ConfigurationWebsocketStreams,
@@ -80,7 +81,14 @@ fn venue_with_user(market: String, user: String) -> Venue {
 }
 
 fn start(venue: Venue) -> LiveQueue {
-    LiveQueue::start(venue, "BTCUSDT".to_string(), WATCHDOG, PATIENT).unwrap()
+    LiveQueue::start(
+        venue,
+        "BTCUSDT".to_string(),
+        WATCHDOG,
+        PATIENT,
+        Observed::default(),
+    )
+    .unwrap()
 }
 
 /// Empty candles are skipped, a gap is only logged, and every event carries the candle's own
@@ -137,15 +145,15 @@ fn losing_the_feed_panics() {
     queue.next_event();
 }
 
-/// A demo buy's `NEW` and `TRADE` (`fixtures/demo-round_trip_2-user_stream.jsonl`), for order
-/// `id`.
-fn recorded_buy(id: &str) -> [String; 2] {
+/// A demo buy's `NEW`, `TRADE` and the balances after it
+/// (`fixtures/demo-round_trip_2-user_stream.jsonl`), for order `id`.
+fn recorded_buy(id: &str) -> [String; 3] {
     let recorded = include_str!("fixtures/demo-round_trip_2-user_stream.jsonl");
     let line = |n: usize| {
         let line = recorded.lines().nth(n).unwrap();
         line.replace("01a22dc9-f8f2-71fb-80e3-78b3c7112835", id)
     };
-    [line(0), line(1)]
+    [line(0), line(1), line(2)]
 }
 
 /// The buy's `T`, 2026-11-30T18:49:01.045Z, in ns: after every [`candle_at`] time.
@@ -157,12 +165,20 @@ fn method(request: &str) -> String {
 }
 
 /// An order goes out, the stream reports it at Binance's time, and a candle older than that
-/// comes out at it: the clock never goes back.
+/// comes out at it: the clock never goes back. The RMS gets the last price and the free BNB.
 #[test]
 fn reports_come_out_at_their_time_and_the_clock_never_goes_back() {
     let server_runtime = Runtime::new().unwrap();
     let mut server = server_runtime.block_on(Server::start());
-    let mut queue = start(venue_with_user(server.url.clone(), server.url.clone()));
+    let observed = Observed::default();
+    let mut queue = LiveQueue::start(
+        venue_with_user(server.url.clone(), server.url.clone()),
+        "BTCUSDT".to_string(),
+        WATCHDOG,
+        PATIENT,
+        observed.clone(),
+    )
+    .unwrap();
     let (mut market, mut user): (Option<Connection>, Option<Connection>) = (None, None);
     for _ in 0..2 {
         let mut connection = server_runtime.block_on(server.next_connection());
@@ -205,6 +221,8 @@ fn reports_come_out_at_their_time_and_the_clock_never_goes_back() {
         "{event:?}"
     );
     assert_eq!(event.ts(), BUY_T);
+    // The balances came on the other connection: given time to arrive first.
+    std::thread::sleep(A_WHILE);
 
     market.send(Command::Send(trade_at(2)));
     let event = queue.next_event().unwrap();
@@ -213,4 +231,8 @@ fn reports_come_out_at_their_time_and_the_clock_never_goes_back() {
     };
     assert_eq!(candle.timestamp().as_nanosecond(), i128::from(T0 + 2 * SEC));
     assert_eq!(event.ts(), BUY_T);
+
+    let btc = instruments::btc_usdt().instrument;
+    assert_eq!(observed.price(&btc).unwrap().to_string(), "60760.01");
+    assert_eq!(observed.bnb().unwrap().to_string(), "0");
 }

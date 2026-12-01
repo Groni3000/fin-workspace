@@ -215,7 +215,7 @@ impl Executor {
             Update::Foreign { client_id } => {
                 tracing::debug!(%client_id, "an order that isn't ours");
             }
-            Update::Balances | Update::Terminated | Update::ServerShutdown | Update::Other => {}
+            Update::Balances(_) | Update::Terminated | Update::ServerShutdown | Update::Other => {}
         }
     }
 

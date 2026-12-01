@@ -41,10 +41,18 @@ pub enum Update {
     /// Binance will close this connection soon (`serverShutdown`). Its shape comes from the
     /// SDK, which watches for it; not seen for real.
     ServerShutdown,
-    /// Some of the account's balances changed (`outboundAccountPosition`, after each trade).
-    Balances,
+    /// Some of the account's balances changed (`outboundAccountPosition`, after each trade): the
+    /// free amount of each that did.
+    Balances(Vec<Free>),
     /// Anything else: replies to requests.
     Other,
+}
+
+/// How much of an asset is free, by Binance's name for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Free {
+    pub asset: String,
+    pub amount: Quantity,
 }
 
 /// One trade of one of our orders, as the stream and REST (`myTrades`) both report it.
@@ -136,9 +144,18 @@ enum Event {
     #[serde(rename = "serverShutdown")]
     ServerShutdown,
     #[serde(rename = "outboundAccountPosition")]
-    Balances,
+    Balances {
+        #[serde(rename = "B")]
+        balances: Vec<RawBalance>,
+    },
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+struct RawBalance {
+    a: String,
+    f: String,
 }
 
 #[derive(Deserialize)]
@@ -179,7 +196,16 @@ pub fn parse(raw: &str) -> Result<Update, ParseError> {
         Some(Event::Execution(report)) => execution(*report),
         Some(Event::Terminated) => Ok(Update::Terminated),
         Some(Event::ServerShutdown) => Ok(Update::ServerShutdown),
-        Some(Event::Balances) => Ok(Update::Balances),
+        Some(Event::Balances { balances }) => balances
+            .into_iter()
+            .map(|b| {
+                Ok(Free {
+                    amount: decimal("f", &b.f)?,
+                    asset: b.a,
+                })
+            })
+            .collect::<Result<_, _>>()
+            .map(Update::Balances),
         Some(Event::Other) | None => Ok(Update::Other),
     }
 }
@@ -372,7 +398,14 @@ mod tests {
     #[test]
     fn balances_changed() {
         let raw = r#"{"subscriptionId":0,"event":{"e":"outboundAccountPosition","E":1796064541050,"u":1796064541045,"B":[{"a":"BTC","f":"0.05005960","l":"0.00000000"},{"a":"BNB","f":"0.00000000","l":"0.00000000"},{"a":"USDT","f":"1963.22655644","l":"0.00000000"}]}}"#;
-        assert!(matches!(parse(raw).expect("parses"), Update::Balances));
+        let Update::Balances(free) = parse(raw).expect("parses") else {
+            panic!("not balances");
+        };
+        let shown: Vec<String> = free
+            .iter()
+            .map(|f| format!("{} {}", f.asset, f.amount))
+            .collect();
+        assert_eq!(shown, ["BTC 0.0500596", "BNB 0", "USDT 1963.22655644"]);
     }
 
     #[test]

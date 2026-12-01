@@ -256,7 +256,10 @@ impl View {
                         format!("an order changed, client id {client_id}"),
                     );
                 }
-                Update::Balances | Update::Terminated | Update::ServerShutdown | Update::Other => {}
+                Update::Balances(_)
+                | Update::Terminated
+                | Update::ServerShutdown
+                | Update::Other => {}
             },
             UserEvent::Invalid { raw, error } => self.log(Kind::Invalid, format!("{error}: {raw}")),
             UserEvent::Reconnecting { reason, after } => {

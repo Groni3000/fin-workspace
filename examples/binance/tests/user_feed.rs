@@ -134,7 +134,7 @@ async fn updates_are_passed_on_and_the_rest_left_out() {
     first.send(Command::Send("not json".to_string()));
     let event = feed.next_event().await;
     assert!(
-        matches!(event, UserEvent::Update(Update::Balances)),
+        matches!(event, UserEvent::Update(Update::Balances(_))),
         "{event:?}"
     );
     let event = feed.next_event().await;
