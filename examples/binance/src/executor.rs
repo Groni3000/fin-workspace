@@ -460,7 +460,11 @@ async fn resolve(client: &RestApi, listed: &Listed, id: OrderId) -> Reply {
         match try_look_up(client, listed, id).await {
             Ok(Some(found)) => return Reply::LookedUp(id, Ok(Some(found))),
             Ok(None) => lookups.push(format!("{}s later: not found", at.as_secs())),
-            Err(e) => lookups.push(format!("{}s later: lookup failed: {e}", at.as_secs())),
+            Err(e) => lookups.push(format!(
+                "{}s later: lookup failed: {}",
+                at.as_secs(),
+                without_url(&e.to_string())
+            )),
         }
     }
     Reply::NotFound(id, lookups)
@@ -501,7 +505,7 @@ async fn place(client: &RestApi, order: &Order<New>, listed: &Listed) -> Reply {
                 | ConnectorError::TooManyRequestsError { .. }
                 | ConnectorError::RateLimitBanError { .. }),
             ) => Reply::Refused(id, refusal(refused)),
-            _ => Reply::Unknown(id, format!("{e:#}")),
+            _ => Reply::Unknown(id, without_url(&format!("{e:#}"))),
         },
     }
 }
@@ -533,7 +537,7 @@ async fn look_up(
                 wait *= 2;
                 attempt += 1;
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(without_url(&e.to_string())),
         }
     }
 }
@@ -550,6 +554,18 @@ async fn try_look_up(
     Ok(Some((state, trades)))
 }
 
+/// An SDK error's text without the request's URL: the SDK names it on a network error, with the
+/// whole signed query.
+fn without_url(error: &str) -> String {
+    let Some(start) = error.find("(https://") else {
+        return error.to_string();
+    };
+    match error[start..].find(')') {
+        Some(end) => format!("{}(…){}", &error[..start], &error[start + end + 1..]),
+        None => format!("{}(…)", &error[..start]),
+    }
+}
+
 /// A queue time (ns), as a time.
 fn time(ns: i64) -> Timestamp {
     Timestamp::from_nanosecond(i128::from(ns)).unwrap_or(Timestamp::UNIX_EPOCH)
@@ -558,4 +574,24 @@ fn time(ns: i64) -> Timestamp {
 fn nanos(at: Timestamp) -> i64 {
     i64::try_from(at.as_nanosecond())
         .expect("a Binance time within the i64-nanosecond range (years 1677..2262)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_url;
+
+    /// The shape of the demo order's error when our client timed out (its query cut short here).
+    #[test]
+    fn the_url_is_cut_from_an_error() {
+        let error = "Connector client error: HTTP request failed: error sending request for url \
+                     (https://demo-api.binance.com/api/v3/order?newClientOrderId=01a22f58-c115-77b5\
+                     -8605-a9e1b6adf435&timestamp=1796090676001&type=MARKET&signature=abc): \
+                     operation timed out";
+        assert_eq!(
+            without_url(error),
+            "Connector client error: HTTP request failed: error sending request for url (…): \
+             operation timed out"
+        );
+        assert_eq!(without_url("Bad request: -2013"), "Bad request: -2013");
+    }
 }
