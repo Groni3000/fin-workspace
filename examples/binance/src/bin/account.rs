@@ -36,7 +36,7 @@ async fn run() -> Result<(), BoxError> {
         orders::print_commission(&client, listed.symbol).await?;
     }
     let observed = Observed::default();
-    let min = "0.01".parse()?;
+    let min = rms::BNB_MIN.parse()?;
     match rms::bnb_minimum(&client, &instruments::all(), min, &observed).await {
         Ok(None) => println!("a run would start: no fees charged, BNB not needed"),
         Ok(Some(min)) => println!(

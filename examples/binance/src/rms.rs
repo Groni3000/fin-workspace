@@ -232,6 +232,9 @@ impl Observed {
     }
 }
 
+/// The least free BNB to start a run with, and to buy with while it runs, where fees are charged.
+pub const BNB_MIN: &str = "0.01";
+
 /// The BNB minimum for [`BinanceRms`], checked at startup: `None` where no fees are charged.
 /// Where they are, they must be paid in BNB ([`bnb_needed`]) and free BNB must be at least `min`;
 /// that amount goes into `observed`.
