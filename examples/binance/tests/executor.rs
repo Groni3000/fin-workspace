@@ -2,6 +2,8 @@
 //!
 //! Orders get fresh ids, so the recorded client ids are swapped for them.
 
+use std::time::Duration;
+
 use binance_example::account::{OrderState, order_state, trade};
 use binance_example::executor::{Executor, Out, Reply, ToVenue};
 use binance_example::instruments::{self, Listed};
@@ -322,7 +324,11 @@ fn an_order_never_found_is_rejected() {
     let (mut executor, mut out) = subscribed();
     let id = unanswered(&mut executor, &mut out);
     requests(&mut out);
-    executor.on_reply(NOW + 1, Reply::NotFound(id, not_found()), &mut out);
+    executor.on_reply(
+        NOW + 1,
+        Reply::NotFound(id, Duration::from_secs(30), not_found()),
+        &mut out,
+    );
     assert_eq!(
         events(&mut out),
         [format!(
@@ -342,7 +348,11 @@ fn an_order_the_stream_reported_is_not_rejected() {
     requests(&mut out);
     executor.on_user(line(ROUND_TRIP, 0, BUY, id), &mut out);
     events(&mut out);
-    executor.on_reply(NOW + 1, Reply::NotFound(id, not_found()), &mut out);
+    executor.on_reply(
+        NOW + 1,
+        Reply::NotFound(id, Duration::from_secs(30), not_found()),
+        &mut out,
+    );
     assert!(out.events.is_empty());
     assert_eq!(executor.in_flight(), 1);
 }
@@ -360,7 +370,11 @@ fn a_trade_of_an_order_given_up_panics_with_its_history() {
     let (mut executor, mut out) = subscribed();
     let id = unanswered(&mut executor, &mut out);
     requests(&mut out);
-    executor.on_reply(NOW + 1, Reply::NotFound(id, not_found()), &mut out);
+    executor.on_reply(
+        NOW + 1,
+        Reply::NotFound(id, Duration::from_secs(30), not_found()),
+        &mut out,
+    );
     events(&mut out);
     executor.on_user(line(TIMED_OUT, 0, TIMED_OUT_ID, id), &mut out);
     assert!(out.events.is_empty());
@@ -384,7 +398,11 @@ fn a_trade_of_an_order_given_up_found_after_a_resubscription_panics() {
     let (mut executor, mut out) = subscribed();
     let id = unanswered(&mut executor, &mut out);
     requests(&mut out);
-    executor.on_reply(NOW + 1, Reply::NotFound(id, not_found()), &mut out);
+    executor.on_reply(
+        NOW + 1,
+        Reply::NotFound(id, Duration::from_secs(30), not_found()),
+        &mut out,
+    );
     reconnected(&mut executor, &mut out);
     assert_eq!(requests(&mut out), ["look up on BTCUSDT"]);
     executor.on_reply(

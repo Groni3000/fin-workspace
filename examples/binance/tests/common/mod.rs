@@ -3,6 +3,8 @@
 // Each test file uses part of it.
 #![allow(dead_code)]
 
+pub mod rest;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

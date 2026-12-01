@@ -77,6 +77,7 @@ fn venue_with_user(market: String, user: String) -> Venue {
         streams: SpotWsStreams::from_config(streams),
         api: SpotWsApi::from_config(api),
         client: SpotRestApi::from_config(client),
+        resolve_at: binance_example::executor::RESOLVE_AT.to_vec(),
     }
 }
 

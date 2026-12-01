@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::fmt::{self, Display};
+use std::time::Duration;
 
 use binance_sdk::spot::rest_api::RestApi;
 use binance_sdk::spot::websocket_api::WebsocketApiHandle;
@@ -57,6 +58,8 @@ pub struct Venue {
     pub streams: WebsocketStreamsHandle,
     pub api: WebsocketApiHandle,
     pub client: RestApi,
+    /// When an order whose placing got no answer is looked up, after the answer.
+    pub resolve_at: Vec<Duration>,
 }
 
 impl Venue {
@@ -66,6 +69,7 @@ impl Venue {
             streams: feed::streams(profile.env)?,
             api: profile.env.ws_api(profile.ws_api_builder().build()?),
             client: orders::trading_client(profile)?,
+            resolve_at: executor::RESOLVE_AT.to_vec(),
         })
     }
 }
@@ -105,13 +109,14 @@ impl LiveQueue {
             streams,
             api,
             client,
+            resolve_at,
         } = venue;
         let bridge = bridge::spawn(move |events, requests| async move {
             let forever = std::future::pending::<()>;
             tokio::join!(
                 feed::run(&streams, &symbol, market, &events, forever()),
                 user_feed::run(&api, user, &events, forever()),
-                executor::serve(&client, requests, &events),
+                executor::serve(&client, requests, &events, &resolve_at),
             );
         })?;
         Ok(Self {

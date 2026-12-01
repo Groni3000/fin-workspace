@@ -27,10 +27,10 @@ fn logged(
         .unwrap()
         .build();
     let id = order.order_id();
+    let mut executor = Executor::new();
+    let mut out = Out::default();
+    executor.on_user(UserEvent::Subscribed, &mut out);
     log_lines::lines(|| {
-        let mut executor = Executor::new();
-        let mut out = Out::default();
-        executor.on_user(UserEvent::Subscribed, &mut out);
         executor.submit(0, Request::SendOrder(order), &mut out);
         executor.on_reply(0, Reply::Placed(id), &mut out);
         for &n in lines {

@@ -45,7 +45,7 @@ const LOOKUP_RETRY: Duration = Duration::from_secs(1);
 /// When an order whose placing got no answer is looked up, after the answer. Binance forwards
 /// a request to its matching engine only within `recvWindow` (5 s) of its timestamp; the later
 /// lookups leave room for delays inside the engine, which that doesn't cover.
-const RESOLVE_AT: [Duration; 4] = [
+pub const RESOLVE_AT: [Duration; 4] = [
     Duration::from_secs(6),
     Duration::from_secs(12),
     Duration::from_secs(20),
@@ -59,8 +59,8 @@ pub enum ToVenue {
     Place { order: Order<New>, listed: Listed },
     /// Where the order stands and its trades: the stream may have missed some of it.
     LookUp { listed: Listed, id: OrderId },
-    /// Whether an order whose placing got no answer was placed: looked up at [`RESOLVE_AT`]
-    /// until found.
+    /// Whether an order whose placing got no answer was placed: looked up on [`serve`]'s
+    /// schedule until found.
     Resolve { listed: Listed, id: OrderId },
 }
 
@@ -74,8 +74,9 @@ pub enum Reply {
     Unknown(OrderId, String),
     /// `None`: Binance doesn't know the order.
     LookedUp(OrderId, Result<Option<(OrderState, Vec<Trade>)>, String>),
-    /// [`ToVenue::Resolve`] didn't find the order: what each lookup said.
-    NotFound(OrderId, Vec<String>),
+    /// [`ToVenue::Resolve`] didn't find the order by the last lookup, this long after the
+    /// answer: what each lookup said.
+    NotFound(OrderId, Duration, Vec<String>),
 }
 
 /// What the executor has for the queue: events with their own time (ns), which the queue
@@ -206,7 +207,9 @@ impl Executor {
             UserEvent::Subscribed => {
                 self.up = true;
                 self.subscriptions += 1;
-                if self.subscriptions > 1 {
+                if self.subscriptions == 1 {
+                    tracing::info!("user data stream subscribed, orders go out");
+                } else {
                     tracing::info!(
                         in_flight = self.in_flight.len(),
                         "subscribed again, looking up the orders in flight"
@@ -333,7 +336,7 @@ impl Executor {
                 }
             }
             Reply::LookedUp(id, found) => self.looked_up(now, id, found, out),
-            Reply::NotFound(id, lookups) => self.not_found(now, id, lookups, out),
+            Reply::NotFound(id, after, lookups) => self.not_found(now, id, after, lookups, out),
         }
     }
 
@@ -349,9 +352,16 @@ impl Executor {
         }
     }
 
-    /// Rejects and gives up an order Binance didn't know for [`RESOLVE_AT`], unless the stream
+    /// Rejects and gives up an order Binance didn't know `after` its answer, unless the stream
     /// has reported it meanwhile.
-    fn not_found(&mut self, now: i64, id: OrderId, lookups: Vec<String>, out: &mut Out) {
+    fn not_found(
+        &mut self,
+        now: i64,
+        id: OrderId,
+        after: Duration,
+        lookups: Vec<String>,
+        out: &mut Out,
+    ) {
         let Some(order) = self.in_flight.get(&id) else {
             return;
         };
@@ -362,10 +372,8 @@ impl Executor {
         let order = self.in_flight.remove(&id).expect("in flight");
         let mut history = order.history;
         history.extend(lookups);
-        let reason = format!(
-            "no answer when placed, and Binance didn't know the order {}s later",
-            RESOLVE_AT[RESOLVE_AT.len() - 1].as_secs()
-        );
+        let reason =
+            format!("no answer when placed, and Binance didn't know the order {after:?} later");
         tracing::error!(order_id = %id, history = ?history, "rejected as never placed: {reason}");
         let listed = order.listed;
         self.given_up.insert(id, GivenUp { listed, history });
@@ -381,9 +389,11 @@ impl Executor {
         out: &mut Out,
     ) {
         let Some(order) = self.in_flight.get_mut(&id) else {
-            if self.given_up.contains_key(&id)
-                && let Ok(Some((_, trades))) = found
-            {
+            if !self.given_up.contains_key(&id) {
+                tracing::debug!(order_id = %id, "looked up after the stream ended it: nothing new");
+                return;
+            }
+            if let Ok(Some((_, trades))) = found {
                 // Each panics: Binance traded an order given up.
                 for trade in trades {
                     self.on_trade(trade, false, out);
@@ -429,21 +439,24 @@ impl Executor {
 }
 
 /// Answers the executor's requests until `requests` closes, each as a task of its own: a
-/// lookup that waits doesn't hold up an order.
+/// lookup that waits doesn't hold up an order. An order whose placing got no answer is looked
+/// up `resolve_at` after the answer ([`RESOLVE_AT`] live).
 pub async fn serve<T: From<Reply> + Send + 'static>(
     client: &RestApi,
     mut requests: UnboundedReceiver<ToVenue>,
     events: &Sender<T>,
+    resolve_at: &[Duration],
 ) {
     while let Some(request) = requests.recv().await {
         let (client, events) = (client.clone(), events.clone());
+        let resolve_at = resolve_at.to_vec();
         tokio::spawn(async move {
             let reply = match request {
                 ToVenue::Place { order, listed } => place(&client, &order, &listed).await,
                 ToVenue::LookUp { listed, id } => {
                     Reply::LookedUp(id, look_up(&client, &listed, id).await)
                 }
-                ToVenue::Resolve { listed, id } => resolve(&client, &listed, id).await,
+                ToVenue::Resolve { listed, id } => resolve(&client, &listed, id, &resolve_at).await,
             };
             // Closed: the queue is gone, and nobody is left to tell.
             let _ = events.send(reply.into());
@@ -451,23 +464,22 @@ pub async fn serve<T: From<Reply> + Send + 'static>(
     }
 }
 
-/// Looks up at [`RESOLVE_AT`] after now until Binance knows the order.
-async fn resolve(client: &RestApi, listed: &Listed, id: OrderId) -> Reply {
+/// Looks up `at` each time after now until Binance knows the order.
+async fn resolve(client: &RestApi, listed: &Listed, id: OrderId, at: &[Duration]) -> Reply {
     let start = tokio::time::Instant::now();
     let mut lookups = Vec::new();
-    for at in RESOLVE_AT {
+    for &at in at {
         tokio::time::sleep_until(start + at).await;
         match try_look_up(client, listed, id).await {
             Ok(Some(found)) => return Reply::LookedUp(id, Ok(Some(found))),
-            Ok(None) => lookups.push(format!("{}s later: not found", at.as_secs())),
+            Ok(None) => lookups.push(format!("{at:?} later: not found")),
             Err(e) => lookups.push(format!(
-                "{}s later: lookup failed: {}",
-                at.as_secs(),
+                "{at:?} later: lookup failed: {}",
                 without_url(&e.to_string())
             )),
         }
     }
-    Reply::NotFound(id, lookups)
+    Reply::NotFound(id, at.last().copied().unwrap_or_default(), lookups)
 }
 
 async fn place(client: &RestApi, order: &Order<New>, listed: &Listed) -> Reply {

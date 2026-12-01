@@ -218,6 +218,7 @@ impl Observed {
     /// Takes the free BNB from an `outboundAccountPosition`, if it lists BNB.
     pub fn on_balances(&self, free: &[Free]) {
         if let Some(bnb) = free.iter().find(|f| f.asset == "BNB") {
+            tracing::debug!("free BNB: {}", bnb.amount);
             self.set_bnb(bnb.amount);
         }
     }
