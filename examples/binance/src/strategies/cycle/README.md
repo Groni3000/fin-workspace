@@ -1,0 +1,64 @@
+# `cycle`: an example strategy
+
+This is a showcase, not a strategy to make money with. It reads no prices and has no edge.
+It exists to show two things:
+
+- the whole pipeline on a real venue: the strategy, the OMS, the RMS, the executor, Binance and back;
+- the recommended layout for a strategy.
+
+## What it does
+
+```
+buy QTY → 5 candles pass → sell QTY → 5 candles pass
+```
+
+That's one cycle. It repeats `cycles` times (3 by default), then the run ends.
+
+- `QTY` is `quantity`; 5 is `candles`, which the bin sets to 5.
+- Only candles with trades count.
+- All orders are market orders, so you see each one sent, acked and filled.
+
+## Layout
+
+```
+examples/binance/src/strategies/cycle/
+├── mod.rs        declarations and re-exports only
+├── config.rs     Config: what can be tweaked, fixed for the whole run
+├── state.rs      State: what the strategy tracks and changes while it runs
+└── strategy.rs   Cycle: the logic
+```
+
+Each file answers one question:
+
+- **`config.rs`: what can I set?** Every setting in one place, read once at the start and never
+  changed.
+- **`state.rs`: what does it remember?** Only what the strategy itself knows. The position held
+  is the portfolio's, and orders are the OMS's: copies of them here would drift from the real
+  thing.
+- **`strategy.rs`: what does it do?** An event comes in, the state changes, and the wanted
+  position follows from the config and the state.
+- **`mod.rs`** only says what's inside, so the logic is never hidden behind a file name that says
+  nothing.
+
+A new strategy starts with the same four files. More can be added as it grows; these four stay.
+
+The strategy lives in the library, not in the bin, so tests can import it and a backtest can run
+it as well as a live run.
+
+## Running it
+
+The bin `examples/binance/src/bin/cycle.rs` only wires it up: arguments, startup checks, the live
+queue, and a printout of every event.
+
+```sh
+cargo run -p binance-example --bin cycle -- testnet BTCUSDT 0.0001
+cargo run -p binance-example --bin cycle -- demo BTCUSDT 0.0001 2
+```
+
+Arguments: profile, symbol, quantity, and cycles (3 if left out). In the bin, a phase is 5 candles
+with trades. Ctrl-C stops it wherever it is, and whatever it holds then stays held.
+
+## Tests
+
+`the_cycle_strategy` in `examples/binance/tests/pipeline.rs` runs the real strategy through the
+whole pipeline on a recording from Binance's demo environment, and pins every line of the trace.
