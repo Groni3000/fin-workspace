@@ -1,0 +1,17 @@
+[
+  {
+    "symbol": "BTCUSDT",
+    "id": 359063366,
+    "orderId": 87630372313,
+    "orderListId": -1,
+    "price": "59578.01000000",
+    "qty": "0.00010000",
+    "quoteQty": "5.95780100",
+    "commission": "0.00000804",
+    "commissionAsset": "BNB",
+    "time": 1796090676300,
+    "isBuyer": true,
+    "isMaker": false,
+    "isBestMatch": true
+  }
+]

@@ -7,7 +7,10 @@
 //! - An order goes out with `newOrderRespType=ACK`: the answer only says whether Binance took
 //!   it. Its ack, fills and expiry come from the stream.
 //! - Binance refusing the request (a 4xx answer) is a reject. An answer that doesn't say (none,
-//!   or a 5xx) leaves the order in flight: if it was placed, the stream reports it.
+//!   or a 5xx) leaves the order in flight, and [`serve`] looks it up once it can no longer reach
+//!   Binance's matching engine (its `recvWindow`, 5 s, has passed), and again for a while. Not
+//!   found, and not on the stream, it is rejected and given up. A trade of an order given up
+//!   panics: Binance traded what the OMS was told never existed.
 //! - While the stream is down, orders are rejected: nothing would follow them.
 //! - The stream doesn't resend what it missed. After each subscription but the first, every
 //!   order in flight is looked up over REST and what is missing goes out. A trade is reported
@@ -39,6 +42,15 @@ use crate::user_stream::{Trade, Update};
 /// How many times a lookup is tried, and the wait after the first failure (it doubles).
 const LOOKUP_ATTEMPTS: u32 = 3;
 const LOOKUP_RETRY: Duration = Duration::from_secs(1);
+/// When an order whose placing got no answer is looked up, after the answer. Binance forwards
+/// a request to its matching engine only within `recvWindow` (5 s) of its timestamp; the later
+/// lookups leave room for delays inside the engine, which that doesn't cover.
+const RESOLVE_AT: [Duration; 4] = [
+    Duration::from_secs(6),
+    Duration::from_secs(12),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
+];
 
 /// What the executor asks Binance.
 #[derive(Debug)]
@@ -47,6 +59,9 @@ pub enum ToVenue {
     Place { order: Order<New>, listed: Listed },
     /// Where the order stands and its trades: the stream may have missed some of it.
     LookUp { listed: Listed, id: OrderId },
+    /// Whether an order whose placing got no answer was placed: looked up at [`RESOLVE_AT`]
+    /// until found.
+    Resolve { listed: Listed, id: OrderId },
 }
 
 /// What Binance answered.
@@ -59,6 +74,8 @@ pub enum Reply {
     Unknown(OrderId, String),
     /// `None`: Binance doesn't know the order.
     LookedUp(OrderId, Result<Option<(OrderState, Vec<Trade>)>, String>),
+    /// [`ToVenue::Resolve`] didn't find the order: what each lookup said.
+    NotFound(OrderId, Vec<String>),
 }
 
 /// What the executor has for the queue: events with their own time (ns), which the queue
@@ -84,6 +101,15 @@ struct InFlight {
     /// [`Executor::subscriptions`] when it was sent: if it changes, the stream may have
     /// missed part of the order.
     sent_during: u64,
+    /// What was sent and what Binance said, for a panic.
+    history: Vec<String>,
+}
+
+/// An order rejected because Binance didn't know it: if it trades after all, we panic.
+#[derive(Debug)]
+struct GivenUp {
+    listed: Listed,
+    history: Vec<String>,
 }
 
 /// Our orders on Binance, from the request to their end.
@@ -94,6 +120,7 @@ pub struct Executor {
     /// How many times the stream has subscribed.
     subscriptions: u64,
     in_flight: HashMap<OrderId, InFlight>,
+    given_up: HashMap<OrderId, GivenUp>,
     seen_trades: HashSet<i64>,
 }
 
@@ -103,6 +130,7 @@ impl Executor {
             up: false,
             subscriptions: 0,
             in_flight: HashMap::new(),
+            given_up: HashMap::new(),
             seen_trades: HashSet::new(),
         }
     }
@@ -149,12 +177,20 @@ impl Executor {
             out.events.push_back(reject(RejectReason::Venue(reason)));
             return;
         };
+        let sent = format!(
+            "sent at {}: market {:?} {} {}",
+            time(now),
+            order.side(),
+            order.quantity().qty(),
+            listed.symbol
+        );
         self.in_flight.insert(
             id,
             InFlight {
                 listed,
                 placement: Placement::Sending,
                 sent_during: self.subscriptions,
+                history: vec![sent],
             },
         );
         out.requests.push(ToVenue::Place { order, listed });
@@ -179,6 +215,11 @@ impl Executor {
                         let listed = order.listed;
                         out.requests.push(ToVenue::LookUp { listed, id });
                     }
+                    // What the stream missed may be a trade of one of them.
+                    for (&id, order) in &self.given_up {
+                        let listed = order.listed;
+                        out.requests.push(ToVenue::LookUp { listed, id });
+                    }
                 }
             }
             UserEvent::Reconnecting { reason, after } => {
@@ -199,11 +240,18 @@ impl Executor {
         match update {
             Update::Exec { event, at } => {
                 let id = event.order_id();
-                if !self.in_flight.contains_key(&id) {
-                    tracing::warn!(order_id = %id, ?event, "an event of an order not in flight");
+                let Some(order) = self.in_flight.get_mut(&id) else {
+                    if self.given_up.contains_key(&id) {
+                        // An ack: its trade follows and panics. An end: we rejected it already.
+                        tracing::error!(order_id = %id, ?event, "Binance reports an order given up");
+                    } else {
+                        tracing::warn!(order_id = %id, ?event, "an event of an order not in flight");
+                    }
                     return;
-                }
-                if !matches!(event, ExecEvent::Ack(_)) {
+                };
+                if matches!(event, ExecEvent::Ack(_)) {
+                    order.placement = Placement::Placed;
+                } else {
                     self.in_flight.remove(&id);
                 }
                 out.events.push_back((nanos(at), event));
@@ -228,10 +276,22 @@ impl Executor {
             return;
         }
         let id = trade.fill.order_id();
-        if !self.in_flight.contains_key(&id) {
+        let Some(order) = self.in_flight.get_mut(&id) else {
+            if let Some(given_up) = self.given_up.get(&id) {
+                panic!(
+                    "Binance traded order {id} after we rejected it as never placed: trade {} of \
+                     {} {:?} @ {}; {}",
+                    trade.id,
+                    trade.fill.quantity().qty(),
+                    trade.fill.side(),
+                    trade.fill.price(),
+                    given_up.history.join("; ")
+                );
+            }
             tracing::warn!(order_id = %id, trade = trade.id, "a trade of an order not in flight");
             return;
-        }
+        };
+        order.placement = Placement::Placed;
         if order_filled {
             self.in_flight.remove(&id);
         }
@@ -264,10 +324,16 @@ impl Executor {
                 }
             }
             Reply::Unknown(id, why) => {
-                tracing::error!(order_id = %id, %why, "placed or not: the stream will say if it was");
-                self.placed(id, Placement::Unknown, out);
+                tracing::error!(order_id = %id, %why, "placed or not: looking it up");
+                if let Some(order) = self.in_flight.get_mut(&id) {
+                    order.history.push(format!("no answer: {why}"));
+                    order.placement = Placement::Unknown;
+                    let listed = order.listed;
+                    out.requests.push(ToVenue::Resolve { listed, id });
+                }
             }
             Reply::LookedUp(id, found) => self.looked_up(now, id, found, out),
+            Reply::NotFound(id, lookups) => self.not_found(now, id, lookups, out),
         }
     }
 
@@ -283,6 +349,30 @@ impl Executor {
         }
     }
 
+    /// Rejects and gives up an order Binance didn't know for [`RESOLVE_AT`], unless the stream
+    /// has reported it meanwhile.
+    fn not_found(&mut self, now: i64, id: OrderId, lookups: Vec<String>, out: &mut Out) {
+        let Some(order) = self.in_flight.get(&id) else {
+            return;
+        };
+        if order.placement == Placement::Placed {
+            tracing::error!(order_id = %id, ?lookups, "lookups didn't find an order the stream reported");
+            return;
+        }
+        let order = self.in_flight.remove(&id).expect("in flight");
+        let mut history = order.history;
+        history.extend(lookups);
+        let reason = format!(
+            "no answer when placed, and Binance didn't know the order {}s later",
+            RESOLVE_AT[RESOLVE_AT.len() - 1].as_secs()
+        );
+        tracing::error!(order_id = %id, history = ?history, "rejected as never placed: {reason}");
+        let listed = order.listed;
+        self.given_up.insert(id, GivenUp { listed, history });
+        let event = ExecEvent::Reject(id, RejectReason::Venue(reason));
+        out.events.push_back((now, event));
+    }
+
     fn looked_up(
         &mut self,
         now: i64,
@@ -291,6 +381,14 @@ impl Executor {
         out: &mut Out,
     ) {
         let Some(order) = self.in_flight.get_mut(&id) else {
+            if self.given_up.contains_key(&id)
+                && let Ok(Some((_, trades))) = found
+            {
+                // Each panics: Binance traded an order given up.
+                for trade in trades {
+                    self.on_trade(trade, false, out);
+                }
+            }
             return;
         };
         let (state, mut trades) = match found {
@@ -330,23 +428,42 @@ impl Executor {
     }
 }
 
-/// Answers the executor's requests, one at a time, until `requests` or `events` closes.
-pub async fn serve<T: From<Reply>>(
+/// Answers the executor's requests until `requests` closes, each as a task of its own: a
+/// lookup that waits doesn't hold up an order.
+pub async fn serve<T: From<Reply> + Send + 'static>(
     client: &RestApi,
     mut requests: UnboundedReceiver<ToVenue>,
     events: &Sender<T>,
 ) {
     while let Some(request) = requests.recv().await {
-        let reply = match request {
-            ToVenue::Place { order, listed } => place(client, &order, &listed).await,
-            ToVenue::LookUp { listed, id } => {
-                Reply::LookedUp(id, look_up(client, &listed, id).await)
-            }
-        };
-        if events.send(reply.into()).is_err() {
-            return;
+        let (client, events) = (client.clone(), events.clone());
+        tokio::spawn(async move {
+            let reply = match request {
+                ToVenue::Place { order, listed } => place(&client, &order, &listed).await,
+                ToVenue::LookUp { listed, id } => {
+                    Reply::LookedUp(id, look_up(&client, &listed, id).await)
+                }
+                ToVenue::Resolve { listed, id } => resolve(&client, &listed, id).await,
+            };
+            // Closed: the queue is gone, and nobody is left to tell.
+            let _ = events.send(reply.into());
+        });
+    }
+}
+
+/// Looks up at [`RESOLVE_AT`] after now until Binance knows the order.
+async fn resolve(client: &RestApi, listed: &Listed, id: OrderId) -> Reply {
+    let start = tokio::time::Instant::now();
+    let mut lookups = Vec::new();
+    for at in RESOLVE_AT {
+        tokio::time::sleep_until(start + at).await;
+        match try_look_up(client, listed, id).await {
+            Ok(Some(found)) => return Reply::LookedUp(id, Ok(Some(found))),
+            Ok(None) => lookups.push(format!("{}s later: not found", at.as_secs())),
+            Err(e) => lookups.push(format!("{}s later: lookup failed: {e}", at.as_secs())),
         }
     }
+    Reply::NotFound(id, lookups)
 }
 
 async fn place(client: &RestApi, order: &Order<New>, listed: &Listed) -> Reply {
@@ -431,6 +548,11 @@ async fn try_look_up(
     };
     let trades = account::trades(client, listed, id, state.venue_id).await?;
     Ok(Some((state, trades)))
+}
+
+/// A queue time (ns), as a time.
+fn time(ns: i64) -> Timestamp {
+    Timestamp::from_nanosecond(i128::from(ns)).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 fn nanos(at: Timestamp) -> i64 {

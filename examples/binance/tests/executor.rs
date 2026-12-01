@@ -106,6 +106,7 @@ fn requests(out: &mut Out) -> Vec<String> {
                 order.quantity().qty()
             ),
             ToVenue::LookUp { listed, .. } => format!("look up on {}", listed.symbol),
+            ToVenue::Resolve { listed, .. } => format!("resolve on {}", listed.symbol),
         })
         .collect()
 }
@@ -224,26 +225,172 @@ fn binance_refusing_the_order_is_a_reject() {
     assert_eq!(executor.in_flight(), 0);
 }
 
-/// No answer says nothing about the order: it stays in flight and the stream says what became
-/// of it.
-#[test]
-fn an_unknown_answer_leaves_it_to_the_stream() {
-    let (mut executor, mut out) = subscribed();
+/// A demo buy that timed out on our side (a 750 ms client timeout) and that Binance placed and
+/// filled anyway: the stream's `NEW`, `TRADE` and balances, and the lookup 6 s later over REST.
+const TIMED_OUT: &str = include_str!("fixtures/demo-unknown-user_stream.jsonl");
+const TIMED_OUT_ID: &str = "01a22f58-c115-77b5-8605-a9e1b6adf435";
+const TIMED_OUT_ORDERS: &str = include_str!("fixtures/demo-unknown-orders.json");
+const TIMED_OUT_TRADES: &str = include_str!("fixtures/demo-unknown-trades.json");
+/// Its `T`, 2026-12-01T00:04:36.300Z, in ns.
+const TIMED_OUT_T: i64 = 1_796_090_676_300_000_000;
+
+/// The answer to the demo buy, as the SDK put it (the URL cut).
+const TIMED_OUT_ERROR: &str = "Connector client error: HTTP request failed: error sending \
+                               request for url (…): operation timed out";
+
+/// Sends a buy whose placing gets no answer.
+fn unanswered(executor: &mut Executor, out: &mut Out) -> OrderId {
     let order = buy();
     let id = order.order_id();
-    executor.submit(NOW, Request::SendOrder(order), &mut out);
-    requests(&mut out);
-    executor.on_reply(NOW, Reply::Unknown(id, "timed out".to_string()), &mut out);
-    assert!(out.events.is_empty() && out.requests.is_empty());
+    executor.submit(NOW, Request::SendOrder(order), out);
+    requests(out);
+    executor.on_reply(NOW, Reply::Unknown(id, TIMED_OUT_ERROR.to_string()), out);
+    id
+}
+
+fn not_found() -> Vec<String> {
+    ["6s", "12s", "20s", "30s"]
+        .map(|at| format!("{at} later: not found"))
+        .to_vec()
+}
+
+fn timed_out_rest(id: OrderId) -> (OrderState, Vec<Trade>) {
+    recorded_rest(
+        TIMED_OUT_ORDERS,
+        TIMED_OUT_TRADES,
+        instruments::btc_usdt(),
+        id,
+    )
+}
+
+/// No answer says nothing about the order: it stays in flight and is looked up. Here the stream
+/// tells first, and the lookup finds nothing new.
+#[test]
+fn an_order_that_timed_out_and_was_filled_comes_from_the_stream_once() {
+    let (mut executor, mut out) = subscribed();
+    let id = unanswered(&mut executor, &mut out);
+    assert!(out.events.is_empty());
+    assert_eq!(requests(&mut out), ["resolve on BTCUSDT"]);
     assert_eq!(executor.in_flight(), 1);
-    executor.on_user(line(ROUND_TRIP, 0, BUY, id), &mut out);
-    executor.on_user(line(ROUND_TRIP, 1, BUY, id), &mut out);
+    for n in 0..3 {
+        executor.on_user(line(TIMED_OUT, n, TIMED_OUT_ID, id), &mut out);
+    }
     assert_eq!(
         events(&mut out),
         [
-            format!("{BUY_T} ack"),
-            format!("{BUY_T} fill Buy 0.0001 @ 58430.87"),
+            format!("{TIMED_OUT_T} ack"),
+            format!("{TIMED_OUT_T} fill Buy 0.0001 @ 59578.01"),
         ]
+    );
+    executor.on_reply(
+        NOW + 1,
+        Reply::LookedUp(id, Ok(Some(timed_out_rest(id)))),
+        &mut out,
+    );
+    assert!(out.events.is_empty() && out.requests.is_empty());
+    assert_eq!(executor.in_flight(), 0);
+}
+
+/// The same order with the stream silent: the lookup reports it, and the stream coming late
+/// adds nothing.
+#[test]
+fn an_order_that_timed_out_and_was_filled_comes_from_the_lookup_once() {
+    let (mut executor, mut out) = subscribed();
+    let id = unanswered(&mut executor, &mut out);
+    requests(&mut out);
+    executor.on_reply(
+        NOW + 1,
+        Reply::LookedUp(id, Ok(Some(timed_out_rest(id)))),
+        &mut out,
+    );
+    assert_eq!(
+        events(&mut out),
+        [
+            format!("{} ack", NOW + 1),
+            format!("{TIMED_OUT_T} fill Buy 0.0001 @ 59578.01"),
+        ]
+    );
+    assert_eq!(executor.in_flight(), 0);
+    for n in 0..3 {
+        executor.on_user(line(TIMED_OUT, n, TIMED_OUT_ID, id), &mut out);
+    }
+    assert!(out.events.is_empty());
+}
+
+#[test]
+fn an_order_never_found_is_rejected() {
+    let (mut executor, mut out) = subscribed();
+    let id = unanswered(&mut executor, &mut out);
+    requests(&mut out);
+    executor.on_reply(NOW + 1, Reply::NotFound(id, not_found()), &mut out);
+    assert_eq!(
+        events(&mut out),
+        [format!(
+            "{} reject Venue(\"no answer when placed, and Binance didn't know the order 30s \
+             later\")",
+            NOW + 1
+        )]
+    );
+    assert_eq!(executor.in_flight(), 0);
+}
+
+/// The stream acked it: it exists, whatever the lookups said.
+#[test]
+fn an_order_the_stream_reported_is_not_rejected() {
+    let (mut executor, mut out) = subscribed();
+    let id = unanswered(&mut executor, &mut out);
+    requests(&mut out);
+    executor.on_user(line(ROUND_TRIP, 0, BUY, id), &mut out);
+    events(&mut out);
+    executor.on_reply(NOW + 1, Reply::NotFound(id, not_found()), &mut out);
+    assert!(out.events.is_empty());
+    assert_eq!(executor.in_flight(), 1);
+}
+
+/// The panic's message, from running `f`.
+fn panic_message(f: impl FnOnce()) -> String {
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_err();
+    error.downcast::<String>().map(|m| *m).unwrap()
+}
+
+/// Its ack only gets logged; its trade means Binance traded what the OMS was told never
+/// existed. The demo buy that timed out, had its lookups not found it.
+#[test]
+fn a_trade_of_an_order_given_up_panics_with_its_history() {
+    let (mut executor, mut out) = subscribed();
+    let id = unanswered(&mut executor, &mut out);
+    requests(&mut out);
+    executor.on_reply(NOW + 1, Reply::NotFound(id, not_found()), &mut out);
+    events(&mut out);
+    executor.on_user(line(TIMED_OUT, 0, TIMED_OUT_ID, id), &mut out);
+    assert!(out.events.is_empty());
+    let message =
+        panic_message(|| executor.on_user(line(TIMED_OUT, 1, TIMED_OUT_ID, id), &mut out));
+    assert_eq!(
+        message.replace(&id.to_string(), "<id>"),
+        format!(
+            "Binance traded order <id> after we rejected it as never placed: trade 359063366 of \
+             0.0001 Buy @ 59578.01; sent at 2026-11-30T18:40:00Z: market Buy 0.0001 BTCUSDT; no \
+             answer: {TIMED_OUT_ERROR}; 6s later: not found; 12s later: not found; 20s later: not \
+             found; 30s later: not found"
+        )
+    );
+}
+
+/// The stream may have missed the trade while it was down: the lookup after it brings it.
+#[test]
+#[should_panic(expected = "after we rejected it as never placed")]
+fn a_trade_of_an_order_given_up_found_after_a_resubscription_panics() {
+    let (mut executor, mut out) = subscribed();
+    let id = unanswered(&mut executor, &mut out);
+    requests(&mut out);
+    executor.on_reply(NOW + 1, Reply::NotFound(id, not_found()), &mut out);
+    reconnected(&mut executor, &mut out);
+    assert_eq!(requests(&mut out), ["look up on BTCUSDT"]);
+    executor.on_reply(
+        NOW + 2,
+        Reply::LookedUp(id, Ok(Some(timed_out_rest(id)))),
+        &mut out,
     );
 }
 

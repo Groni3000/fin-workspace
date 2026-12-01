@@ -43,6 +43,7 @@ events. What the executor keeps is what the OMS doesn't know:
 | trade ids seen                     | a trade can come twice, from the stream and from a lookup                 |
 | the orders this run sent           | the stream reports every order of the account: another tool's trades must not move our position |
 | for each: symbol, the REST answer, the subscription it was sent in | what to look up after a reconnect, and how             |
+| orders rejected as never placed (no answer, not found for 30 s) | Binance trading one later panics; looked up after each reconnect too |
 
 - The queue also keeps what the RMS needs and the portfolio doesn't hold: each instrument's last
   price and the free BNB (`rms::Observed`).
