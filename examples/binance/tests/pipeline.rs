@@ -10,6 +10,7 @@ mod common;
 
 use std::cell::Cell;
 use std::fmt::Debug;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,7 @@ use binance_example::feed;
 use binance_example::instruments::{self, ExchangeInfo, Listed};
 use binance_example::live::{LiveQueue, Venue};
 use binance_example::rms::{BinanceRms, Observed};
+use binance_example::strategies::cycle::{Config, Cycle};
 use binance_example::user_feed;
 use binance_sdk::config::{
     ConfigurationRestApi, ConfigurationWebsocketApi, ConfigurationWebsocketStreams,
@@ -95,7 +97,7 @@ const TRACE: &str = "trace";
 #[test]
 fn a_round_trip() {
     let trace = run_pipeline(
-        &["0.0001", "0", "0"],
+        scripted(&["0.0001", "0", "0"]),
         Some(BNB_FREE),
         ack,
         async |binance| {
@@ -140,7 +142,7 @@ fn an_order_binance_refuses() {
         _ => ack(request),
     };
     let script = &["0.0001", "0.0001"];
-    let trace = run_pipeline(script, Some(BNB_FREE), answer, async |binance| {
+    let trace = run_pipeline(scripted(script), Some(BNB_FREE), answer, async |binance| {
         binance.candle(1_796_081_832_000);
         binance.order().await;
         let id = binance.order().await;
@@ -175,7 +177,7 @@ fn an_order_that_timed_out_and_was_filled() {
         _ => looked_up(request),
     };
     let trace = run_pipeline(
-        &["0.0001", "0.0001"],
+        scripted(&["0.0001", "0.0001"]),
         Some(BNB_FREE),
         answer,
         async |binance| {
@@ -214,7 +216,7 @@ fn the_stream_drops_mid_order() {
         _ => looked_up(request),
     };
     let trace = run_pipeline(
-        &["0.0001", "0.0001"],
+        scripted(&["0.0001", "0.0001"]),
         Some(BNB_FREE),
         answer,
         async |binance| {
@@ -250,7 +252,7 @@ fn the_stream_drops_mid_order() {
 #[test]
 fn buys_stop_while_bnb_is_low() {
     let script = &["0.0001", "0", "0.0001", "0.0001"];
-    let trace = run_pipeline(script, Some(BNB_FREE), ack, async |binance| {
+    let trace = run_pipeline(scripted(script), Some(BNB_FREE), ack, async |binance| {
         binance.candle(1_796_081_833_000);
         let id = binance.order().await;
         binance.stream(replay(BNB_RUN, 3..=5, &id));
@@ -304,7 +306,7 @@ fn buys_stop_while_bnb_is_low() {
 #[test]
 fn what_binance_rms_lets_through() {
     let script = &["0.000105", "-0.0001", "0"];
-    let trace = run_pipeline(script, Some(BNB_FREE), ack, async |binance| {
+    let trace = run_pipeline(scripted(script), Some(BNB_FREE), ack, async |binance| {
         binance.candle(1_796_081_833_000);
         let id = binance.order().await;
         binance.stream(replay(BNB_RUN, 3..=5, &id));
@@ -338,11 +340,61 @@ fn what_binance_rms_lets_through() {
     );
 }
 
-/// Runs the pipeline over a strategy that wants `script[i]` BTCUSDT on the `i`-th candle, and
-/// ends after the last. REST answers with `answer`; `scenario` plays Binance's streams. With
-/// `bnb_free`, fees are charged: the startup check found that much free BNB.
-fn run_pipeline(
-    script: &'static [&'static str],
+/// `Cycle` holds for 2 candles, then is flat for 2, once; it ends the run on the candle after.
+#[test]
+fn the_cycle_strategy() {
+    let config = Config {
+        instrument: btc(),
+        quantity: Quantity::from_str_unchecked("0.0001").non_zero().unwrap(),
+        cycles: 1,
+        candles: NonZeroU32::new(2).unwrap(),
+    };
+    let cycle = move || {
+        let cycle = Cycle::new(config);
+        let done = cycle.done();
+        (cycle, done)
+    };
+    let trace = run_pipeline(cycle, Some(BNB_FREE), ack, async |binance| {
+        binance.candle(1_796_081_833_000);
+        let id = binance.order().await;
+        binance.stream(replay(BNB_RUN, 3..=5, &id));
+        binance.until("free BNB: 0.01997694").await;
+        binance.candle(1_796_081_834_000);
+
+        binance.candle(1_796_081_835_000);
+        let id = binance.order().await;
+        binance.stream(replay(BNB_RUN, 6..=8, &id));
+        binance.until("free BNB: 0.01996888").await;
+        binance.candle(1_796_081_836_000);
+
+        binance.candle(1_796_081_837_000);
+    });
+    assert_eq!(
+        trace,
+        [
+            "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "23:37:13.000  candle, held 0, want 0.0001",
+            "23:37:13.000  send Market Buy 0.0001",
+            "23:37:14.141  ack",
+            "23:37:14.141  fill Buy 0.0001 @ 59719.71, held 0.0001",
+            "23:37:14.141  DEBUG free BNB: 0.01997694",
+            "23:37:14.141  candle, held 0.0001, want 0.0001",
+            "23:37:15.000  candle, held 0.0001, want 0",
+            "23:37:15.000  send Market Sell 0.0001",
+            "23:37:15.072  ack",
+            "23:37:15.072  fill Sell 0.0001 @ 59719.7, held 0",
+            "23:37:15.072  DEBUG free BNB: 0.01996888",
+            "23:37:16.000  candle, held 0, want 0",
+            "23:37:17.000  candle, held 0, want 0",
+        ]
+    );
+}
+
+/// Runs the pipeline over the strategy `strategy` makes, until the flag it gives with it is set.
+/// REST answers with `answer`; `scenario` plays Binance's streams. With `bnb_free`, fees are
+/// charged: the startup check found that much free BNB.
+fn run_pipeline<S: Traded<Record> + 'static>(
+    strategy: impl FnOnce() -> (S, Rc<Cell<bool>>) + Send + 'static,
     bnb_free: Option<&'static str>,
     answer: impl Fn(&HttpRequest) -> Answer + Send + Sync + 'static,
     scenario: impl AsyncFnOnce(&mut Binance),
@@ -352,7 +404,7 @@ fn run_pipeline(
     let rest = runtime.block_on(Rest::start(answer));
     let venue = venue(&server.url, &rest.url);
     let (lines_tx, lines) = unbounded_channel();
-    let engine = std::thread::spawn(move || traced(venue, script, bnb_free, lines_tx));
+    let engine = std::thread::spawn(move || traced(venue, strategy, bnb_free, lines_tx));
     // Kept until the engine is done: dropping it closes the streams.
     let _binance = runtime.block_on(async {
         let mut binance = Binance::connect(server, rest, lines).await;
@@ -404,9 +456,9 @@ fn btc() -> Instrument {
 }
 
 /// Runs the engine on this thread, and returns its trace; each line also goes to `lines`.
-fn traced(
+fn traced<S: Traded<Record>>(
     venue: Venue,
-    script: &'static [&'static str],
+    strategy: impl FnOnce() -> (S, Rc<Cell<bool>>),
     bnb_free: Option<&str>,
     lines: UnboundedSender<String>,
 ) -> Vec<String> {
@@ -427,16 +479,9 @@ fn traced(
     let subscriber = tracing_subscriber::registry().with(capture);
     tracing::subscriber::with_default(subscriber, || {
         let live = LiveQueue::start(venue, "BTCUSDT".to_string(), MARKET, USER, observed).unwrap();
-        let left = Rc::new(Cell::new(script.len()));
-        let mut queue = Recorder {
-            inner: live,
-            left: Rc::clone(&left),
-        };
-        let mut strategy = Scripted {
-            script,
-            left,
-            desired: HashMap::default(),
-        };
+        let (strategy, done) = strategy();
+        let mut queue = Recorder { inner: live, done };
+        let mut strategy = Logged { inner: strategy };
         run(
             &mut queue,
             &mut strategy,
@@ -602,12 +647,11 @@ fn position(quantity: &str) -> Position {
     }
 }
 
-/// The live queue, logging each request that reaches it. Ends the run once the strategy has
-/// seen its last candle.
+/// The live queue, logging each request that reaches it. Ends the run once the strategy is
+/// done.
 struct Recorder {
     inner: LiveQueue,
-    /// Candles the strategy has yet to see.
-    left: Rc<Cell<usize>>,
+    done: Rc<Cell<bool>>,
 }
 
 impl RequestSink for Recorder {
@@ -630,30 +674,69 @@ impl EventSource for Recorder {
     type Record = Record;
 
     fn next_event(&mut self) -> Option<Event<Record>> {
-        if self.left.get() == 0 {
+        if self.done.get() {
             return None;
         }
         self.inner.next_event()
     }
 }
 
-/// Wants `script[i]` BTCUSDT from the `i`-th candle on. Logs every event it sees, for the trace.
+/// A strategy that wants `script[i]` BTCUSDT from the `i`-th candle on, and is done after the
+/// last.
+fn scripted(script: &'static [&'static str]) -> impl FnOnce() -> (Scripted, Rc<Cell<bool>>) + Send {
+    move || {
+        let done = Rc::new(Cell::new(false));
+        let strategy = Scripted {
+            script,
+            seen: 0,
+            done: Rc::clone(&done),
+            desired: HashMap::default(),
+        };
+        (strategy, done)
+    }
+}
+
 struct Scripted {
     script: &'static [&'static str],
-    left: Rc<Cell<usize>>,
+    /// Candles seen so far.
+    seen: usize,
+    done: Rc<Cell<bool>>,
     desired: HashMap<Instrument, Desired>,
 }
 
 impl Traded<Record> for Scripted {
+    fn on_event(&mut self, event: &Event<Record>, _pf: &Portfolio) {
+        let Kind::MarketData(_) = event.kind() else {
+            return;
+        };
+        let mut desired = Desired::new();
+        desired.set_desired_position(position(self.script[self.seen]));
+        self.desired.insert(btc(), desired);
+        self.seen += 1;
+        self.done.set(self.seen == self.script.len());
+    }
+
+    fn desired(&self) -> &HashMap<Instrument, Desired> {
+        &self.desired
+    }
+}
+
+/// Logs every event `inner` sees for the trace, with the position it wants after a candle.
+struct Logged<S> {
+    inner: S,
+}
+
+impl<S: Traded<Record>> Traded<Record> for Logged<S> {
     fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio) {
+        self.inner.on_event(event, pf);
         let held = pf.position(&btc());
         let what = match event.kind() {
             Kind::MarketData(_) => {
-                let want = self.script[self.script.len() - self.left.get()];
-                self.left.set(self.left.get() - 1);
-                let mut desired = Desired::new();
-                desired.set_desired_position(position(want));
-                self.desired.insert(btc(), desired);
+                let want = self
+                    .inner
+                    .desired()
+                    .get(&btc())
+                    .map_or(Position::Flat, |d| *d.dp());
                 format!("candle, held {held}, want {want}")
             }
             Kind::Exec(ExecEvent::Ack(_)) => "ack".to_string(),
@@ -672,7 +755,7 @@ impl Traded<Record> for Scripted {
     }
 
     fn desired(&self) -> &HashMap<Instrument, Desired> {
-        &self.desired
+        self.inner.desired()
     }
 }
 
