@@ -220,6 +220,9 @@ impl Executor {
     }
 
     /// Passes a trade on once, at its own time. `order_filled`: the order is over with it.
+    ///
+    /// We trade with BNB fees only: a fill must add exactly its quantity, and without BNB a
+    /// buy's fee comes out of what it buys. A fee in anything else is logged.
     fn on_trade(&mut self, trade: Trade, order_filled: bool, out: &mut Out) {
         if !self.seen_trades.insert(trade.id) {
             return;
@@ -231,6 +234,20 @@ impl Executor {
         }
         if order_filled {
             self.in_flight.remove(&id);
+        }
+        let charged = trade
+            .fee
+            .amount
+            .parse()
+            .map_or(true, |fee: Decimal| !fee.is_zero());
+        if charged && trade.fee.asset != "BNB" {
+            tracing::warn!(
+                order_id = %id,
+                trade = trade.id,
+                fee = %trade.fee.amount,
+                asset = %trade.fee.asset,
+                "a fee not paid in BNB: run with BNB fees only"
+            );
         }
         let at = nanos(trade.fill.timestamp());
         out.events.push_back((at, ExecEvent::Fill(trade.fill)));

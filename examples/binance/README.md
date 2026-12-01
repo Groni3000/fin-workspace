@@ -53,3 +53,15 @@ events. What the executor keeps is what the OMS doesn't know:
 - The cost of one thread: a task that computes for long without waiting (parsing the 18 MB
   exchange info, say) holds up the others meanwhile.
 - Unbounded channels: a main thread that falls behind is caught by measuring lag instead.
+
+## Fees
+
+Live runs trade with BNB fees only. Our position counts each fill's full quantity, and without
+BNB, Binance takes a buy's fee out of what it buys.
+
+- A run doesn't start where a fee is charged and not paid in BNB, or with less free BNB than the
+  minimum (`rms::bnb_minimum`).
+- Buys stop while free BNB is below the minimum; sells go on (`rms::BinanceRms`).
+- BNB itself is never traded by `BinanceRms`: its fee is paid in BNB, so a fill doesn't move
+  the balance by its quantity. Buy it by hand (`market_order`).
+- A fee paid in anything else is logged.

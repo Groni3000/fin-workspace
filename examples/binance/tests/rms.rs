@@ -60,15 +60,15 @@ fn live(observed: Observed, bnb_min: Option<&str>) -> BinanceRms<NaiveRms> {
     BinanceRms::new(NaiveRms, listed_live(), observed, bnb_min)
 }
 
-/// A portfolio holding `held` BTCUSDT, bought in one fill.
-fn holding(held: &str) -> Portfolio {
+/// A portfolio holding `held` of `listed`, bought in one fill.
+fn holding(listed: Listed, held: &str) -> Portfolio {
     let mut pf = Portfolio::new();
     if held != "0" {
         let id: OrderId = "01a22dc9-f8f2-71fb-80e3-78b3c7112835".parse().unwrap();
         let fill = Fill::new(
             id,
             Timestamp::UNIX_EPOCH,
-            instruments::btc_usdt().instrument,
+            listed.instrument,
             Side::Buy,
             qty(held),
             Price::from_str_unchecked("58000"),
@@ -80,12 +80,16 @@ fn holding(held: &str) -> Portfolio {
 
 /// The orders the OMS sends to take BTCUSDT from `held` to `want`.
 fn sent(rms: &impl Rms, held: &str, want: Position) -> Vec<String> {
+    sent_on(rms, instruments::btc_usdt(), held, want)
+}
+
+fn sent_on(rms: &impl Rms, listed: Listed, held: &str, want: Position) -> Vec<String> {
     let mut desired = Desired::new();
     desired.set_desired_position(want);
     let mut wanted = HashMap::new();
-    wanted.insert(instruments::btc_usdt().instrument, desired);
+    wanted.insert(listed.instrument, desired);
     let mut sink = Sent::default();
-    Oms::default().reconcile(&wanted, &holding(held), rms, &mut sink);
+    Oms::default().reconcile(&wanted, &holding(listed, held), rms, &mut sink);
     sink.0
         .iter()
         .map(|request| match request {
@@ -261,4 +265,17 @@ fn bnb_from_a_demo_recording_stops_and_restarts_buys() {
             r#"0.02894563: ["Buy 0.0001"]"#,
         ]
     );
+}
+
+/// BNB pays the fees, in BNB: a BNBUSDT fill wouldn't move the balance by its quantity
+/// (`fixtures/demo-bnb-user_stream.jsonl`: 0.02 bought, 0.019985 added).
+#[test]
+fn bnb_is_never_traded() {
+    let bnb = instruments::bnb_usdt();
+    let observed = seen(Some("1"));
+    observed.set_price(bnb.instrument, Price::from_str_unchecked("554.79"));
+    let rms = live(observed, Some("0.01"));
+    assert!(sent_on(&rms, bnb, "0", long("0.02")).is_empty());
+    assert!(sent_on(&rms, bnb, "0.02", Position::Flat).is_empty());
+    assert_eq!(sent(&rms, "0", long("0.0001")), ["Buy 0.0001"]);
 }

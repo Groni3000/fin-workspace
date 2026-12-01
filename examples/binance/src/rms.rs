@@ -7,6 +7,7 @@ use std::rc::Rc;
 use binance_sdk::spot::rest_api::{AccountCommissionParams, AccountCommissionResponse, RestApi};
 use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use instrid::instruments::Instrument;
+use instrid::prelude::TradedInstrument;
 use instrid::spec::Spec;
 use oms::EXEC_TARGET;
 use oms::order::{New, Order};
@@ -50,6 +51,9 @@ pub struct BinanceRms<R> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     NotListed,
+    /// On a pair that buys or sells BNB: its fee is paid in BNB, the asset it trades, so a fill
+    /// doesn't move the balance by its quantity. BNB is the fee reserve, bought by hand.
+    FeeAsset,
     /// Above the max quantity of a market order.
     AboveMax,
     /// A buy while free BNB is below the minimum: its fee would come out of what we buy. A sell's
@@ -66,6 +70,7 @@ impl Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotListed => "not listed",
+            Self::FeeAsset => "BNB pays the fees, it isn't traded",
             Self::AboveMax => "above the max quantity of a market order",
             Self::LowBnb => "BNB below the minimum, a buy's fee would come out of what it buys",
             Self::NoPrice => "no price seen yet",
@@ -109,6 +114,9 @@ impl<R> BinanceRms<R> {
         let Some(listed) = self.listed.iter().find(|l| l.instrument == instrument) else {
             return Some(Refusal::NotListed);
         };
+        if instrument.base().name() == "BNB" {
+            return Some(Refusal::FeeAsset);
+        }
         let quantity = order.quantity().qty();
         if quantity > listed.spec.max_quantity() {
             return Some(Refusal::AboveMax);
