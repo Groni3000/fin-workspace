@@ -58,6 +58,17 @@ cargo run -p binance-example --bin cycle -- demo BTCUSDT 0.0001 2
 Arguments: profile, symbol, quantity, and cycles (3 if left out). In the bin, a phase is 5 candles
 with trades. Ctrl-C stops it wherever it is, and whatever it holds then stays held.
 
+## Stopping and starting again
+
+Every order and fill goes into a journal, `examples/binance/journal/<profile>-cycle.json`
+(not in git). At the next start, orders the last run never heard the end of are looked up on
+Binance, and the run starts holding what the journal says. Only one run per profile at a time:
+a second one is refused.
+
+What the strategy itself counted is not kept: a restart begins at the first candle of the first
+cycle again. Started holding, it holds for 5 candles and sells; started flat, it buys at once.
+Then it runs all its cycles.
+
 ## Tests
 
 `the_cycle_strategy` in `examples/binance/tests/pipeline.rs` runs the real strategy through the

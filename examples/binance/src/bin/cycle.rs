@@ -2,10 +2,12 @@
 //! for 5 candles, then nothing for 5, `cycles` times (default 3), and stops once flat after the
 //! last: `cargo run -p binance-example --bin cycle -- <profile> <symbol> <quantity> [cycles]`.
 //!
-//! Candles without trades don't count. Before it starts, it takes the symbol's filters from
-//! Binance and checks the fees: where they're charged they must be paid in BNB, with at least
-//! [`rms::BNB_MIN`] free. Prints every event; the order life cycle goes to the execution log in
-//! `examples/binance/logs/`. Ctrl-C stops it wherever it is: what it holds then stays held.
+//! Candles without trades don't count. Before it starts, it settles what the last run on this
+//! profile left in its journal (`examples/binance/journal/<profile>-cycle.json`) and starts
+//! holding what that says, takes the symbol's filters from Binance, and checks the fees: where
+//! they're charged they must be paid in BNB, with at least [`rms::BNB_MIN`] free. Prints every
+//! event; the order life cycle goes to the execution log in `examples/binance/logs/`. Ctrl-C
+//! stops it wherever it is: what it holds then stays held, and the next start holds it too.
 
 use std::cell::Cell;
 use std::num::NonZeroU32;
@@ -13,7 +15,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 
+use binance_example::executor::RESOLVE_AT;
 use binance_example::instruments::{self, Listed};
+use binance_example::journal::{Journal, Settled};
 use binance_example::live::{LiveQueue, Venue};
 use binance_example::orders::{BoxError, trading_client};
 use binance_example::profile::Profile;
@@ -40,6 +44,7 @@ use tradeprim::quantity::Quantity;
 
 const PROFILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/profiles.toml");
 const LOGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/logs");
+const JOURNALS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/journal");
 
 const CANDLES: NonZeroU32 = NonZeroU32::new(5).unwrap();
 
@@ -63,7 +68,13 @@ fn start() -> Result<(), BoxError> {
     let quantity: Quantity = args.next().ok_or(usage)?.parse()?;
     let cycles: u32 = args.next().map_or(Ok(3), |c| c.parse())?;
 
-    let (listed, rms, live, clock) = startup(&name, &symbol)?;
+    let Started {
+        listed,
+        rms,
+        live,
+        pf,
+        clock,
+    } = startup(&name, &symbol)?;
     let Listed {
         instrument, spec, ..
     } = listed;
@@ -91,14 +102,7 @@ fn start() -> Result<(), BoxError> {
         inner: cycle,
         instrument,
     };
-    let (oms, pf) = run(
-        &mut queue,
-        &mut strategy,
-        Oms::default(),
-        Portfolio::new(),
-        &rms,
-        &clock,
-    );
+    let (oms, pf) = run(&mut queue, &mut strategy, Oms::default(), pf, &rms, &clock);
     println!(
         "done: held {}, {} orders unacked, {} working",
         pf.position(&instrument),
@@ -108,30 +112,59 @@ fn start() -> Result<(), BoxError> {
     Ok(())
 }
 
-/// Loads the profile `name`, starts the logs, takes `symbol`'s filters from Binance, checks the
-/// fees, and starts the live queue. Prints what it found.
-fn startup(
-    name: &str,
-    symbol: &str,
-) -> Result<(Listed, BinanceRms<NaiveRms>, LiveQueue, SimClock), BoxError> {
+struct Started {
+    listed: Listed,
+    rms: BinanceRms<NaiveRms>,
+    live: LiveQueue,
+    /// What the journal says we hold.
+    pf: Portfolio,
+    clock: SimClock,
+}
+
+/// Loads the profile `name`, opens its journal, starts the logs, settles what the last run left,
+/// takes `symbol`'s filters from Binance, checks the fees, and starts the live queue. Prints what
+/// it found.
+fn startup(name: &str, symbol: &str) -> Result<Started, BoxError> {
     let ours = instruments::by_symbol(symbol).ok_or_else(|| {
         let listed: Vec<_> = instruments::all().iter().map(|l| l.symbol).collect();
         format!("{symbol} is not listed; listed: {}", listed.join(", "))
     })?;
     let profile = Profile::load(Path::new(PROFILES), name)?;
+    let journal = Path::new(JOURNALS).join(format!("{name}-cycle.json"));
+    let mut journal = Journal::open(&journal)?;
 
     let clock = SimClock::new();
     telemetry::init(clock.clone(), LOGS, &format!("cycle-{name}"))?;
     println!("{symbol} on {name} ({:?}); logs in {LOGS}", profile.env);
 
     let observed = Observed::default();
-    let (listed, bnb_min) = tokio::runtime::Runtime::new()?.block_on(async {
+    let (settled, listed, bnb_min) = tokio::runtime::Runtime::new()?.block_on(async {
         let client = trading_client(&profile)?;
+        let wait_at_most = *RESOLVE_AT.last().expect("lookups");
+        let settled = journal.restore(&client, wait_at_most).await?;
         let listed = instruments::refresh(&client, &[ours]).await?;
         let min = rms::BNB_MIN.parse()?;
         let bnb_min = rms::bnb_minimum(&client, &listed, min, &observed).await?;
-        Ok::<_, BoxError>((listed, bnb_min))
+        Ok::<_, BoxError>((settled, listed, bnb_min))
     })?;
+    for (order, outcome) in settled {
+        match outcome {
+            Settled::Found(state, trades) => println!(
+                "left by the last run: order {}, {} with {} trades",
+                order.id,
+                state.status,
+                trades.len()
+            ),
+            Settled::NeverPlaced => {
+                println!("left by the last run: order {}, never placed", order.id)
+            }
+        }
+    }
+    let mut pf = Portfolio::new();
+    for fill in journal.held() {
+        pf.push_fill(fill);
+    }
+    println!("held at the start: {}", pf.position(&ours.instrument));
     match bnb_min {
         Some(min) => println!(
             "fees paid in BNB: {} free, buys stop below {min}",
@@ -147,8 +180,15 @@ fn startup(
         feed::Watchdog::default(),
         user_feed::Watchdog::default(),
         observed,
+        Some(journal),
     )?;
-    Ok((ours, rms, live, clock))
+    Ok(Started {
+        listed: ours,
+        rms,
+        live,
+        pf,
+        clock,
+    })
 }
 
 /// Prints every event `inner` sees, with the position it wants after it.

@@ -22,6 +22,7 @@ use tradeprim::volume::Volume;
 use crate::bridge::{self, Bridge};
 use crate::executor::{self, Executor, Out, Reply, ToVenue};
 use crate::feed::{self, FeedEvent};
+use crate::journal::Journal;
 use crate::orders::{self, BoxError};
 use crate::profile::Profile;
 use crate::rms::Observed;
@@ -97,13 +98,14 @@ pub struct LiveQueue {
 impl LiveQueue {
     /// Starts the feed of `symbol` (as Binance spells it, e.g. `BTCUSDT`), the account's user
     /// data feed and the executor, on a thread of their own. What the RMS needs of what they
-    /// bring goes into `observed`.
+    /// bring goes into `observed`. With a `journal`, the executor keeps it.
     pub fn start(
         venue: Venue,
         symbol: String,
         market: feed::Watchdog,
         user: user_feed::Watchdog,
         observed: Observed,
+        journal: Option<Journal>,
     ) -> std::io::Result<Self> {
         let Venue {
             streams,
@@ -121,7 +123,7 @@ impl LiveQueue {
         })?;
         Ok(Self {
             bridge,
-            executor: Executor::new(),
+            executor: journal.map_or_else(Executor::new, Executor::with_journal),
             observed,
             ready: VecDeque::new(),
             now: 0,

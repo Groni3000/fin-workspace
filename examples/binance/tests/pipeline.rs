@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use binance_example::feed;
 use binance_example::instruments::{self, ExchangeInfo, Listed};
+use binance_example::journal::Journal;
 use binance_example::live::{LiveQueue, Venue};
 use binance_example::rms::{BinanceRms, Observed};
 use binance_example::strategies::cycle::{Config, Cycle};
@@ -27,7 +28,7 @@ use binance_sdk::config::{
 };
 use binance_sdk::spot::{SpotRestApi, SpotWsApi, SpotWsStreams};
 use common::rest::{Answer, HttpRequest, Rest};
-use common::{CANDLE, Command, Connection, SOON, Server, USER_DATA_SUBSCRIBE};
+use common::{CANDLE, Command, Connection, SOON, Server, Temp, USER_DATA_SUBSCRIBE};
 use engine::event::{Event, EventSource, Kind};
 use engine::event_loop::run;
 use engine::strategy::Traded;
@@ -99,6 +100,7 @@ fn a_round_trip() {
     let trace = run_pipeline(
         scripted(&["0.0001", "0", "0"]),
         Some(BNB_FREE),
+        None,
         ack,
         async |binance| {
             binance.candle(1_796_081_833_000);
@@ -142,15 +144,21 @@ fn an_order_binance_refuses() {
         _ => ack(request),
     };
     let script = &["0.0001", "0.0001"];
-    let trace = run_pipeline(scripted(script), Some(BNB_FREE), answer, async |binance| {
-        binance.candle(1_796_081_832_000);
-        binance.order().await;
-        let id = binance.order().await;
-        binance.stream(replay(BNB_RUN, 3..=5, &id));
-        binance.until("free BNB: 0.01997694").await;
+    let trace = run_pipeline(
+        scripted(script),
+        Some(BNB_FREE),
+        None,
+        answer,
+        async |binance| {
+            binance.candle(1_796_081_832_000);
+            binance.order().await;
+            let id = binance.order().await;
+            binance.stream(replay(BNB_RUN, 3..=5, &id));
+            binance.until("free BNB: 0.01997694").await;
 
-        binance.candle(1_796_081_835_000);
-    });
+            binance.candle(1_796_081_835_000);
+        },
+    );
     assert_eq!(
         trace,
         [
@@ -179,6 +187,7 @@ fn an_order_that_timed_out_and_was_filled() {
     let trace = run_pipeline(
         scripted(&["0.0001", "0.0001"]),
         Some(BNB_FREE),
+        None,
         answer,
         async |binance| {
             binance.candle(1_796_090_675_000);
@@ -218,6 +227,7 @@ fn the_stream_drops_mid_order() {
     let trace = run_pipeline(
         scripted(&["0.0001", "0.0001"]),
         Some(BNB_FREE),
+        None,
         answer,
         async |binance| {
             binance.candle(1_796_090_675_000);
@@ -252,27 +262,33 @@ fn the_stream_drops_mid_order() {
 #[test]
 fn buys_stop_while_bnb_is_low() {
     let script = &["0.0001", "0", "0.0001", "0.0001"];
-    let trace = run_pipeline(scripted(script), Some(BNB_FREE), ack, async |binance| {
-        binance.candle(1_796_081_833_000);
-        let id = binance.order().await;
-        binance.stream(replay(BNB_RUN, 3..=5, &id));
-        binance.until("free BNB: 0.01997694").await;
+    let trace = run_pipeline(
+        scripted(script),
+        Some(BNB_FREE),
+        None,
+        ack,
+        async |binance| {
+            binance.candle(1_796_081_833_000);
+            let id = binance.order().await;
+            binance.stream(replay(BNB_RUN, 3..=5, &id));
+            binance.until("free BNB: 0.01997694").await;
 
-        binance.candle(1_796_081_835_000);
-        let id = binance.order().await;
-        binance.stream(replay(BNB_RUN, 6..=8, &id));
-        binance.until("free BNB: 0.01996888").await;
+            binance.candle(1_796_081_835_000);
+            let id = binance.order().await;
+            binance.stream(replay(BNB_RUN, 6..=8, &id));
+            binance.until("free BNB: 0.01996888").await;
 
-        binance.stream(lines(BNB_RUN, 9..=11));
-        binance.until("free BNB: 0.00896063").await;
-        binance.candle(1_796_081_841_000);
-        binance.until("orders refused").await;
+            binance.stream(lines(BNB_RUN, 9..=11));
+            binance.until("free BNB: 0.00896063").await;
+            binance.candle(1_796_081_841_000);
+            binance.until("orders refused").await;
 
-        binance.stream(lines(BNB_RUN, 12..=14));
-        binance.until("free BNB: 0.02894563").await;
-        // The run ends with this candle: its order may never leave.
-        binance.candle(1_796_081_846_000);
-    });
+            binance.stream(lines(BNB_RUN, 12..=14));
+            binance.until("free BNB: 0.02894563").await;
+            // The run ends with this candle: its order may never leave.
+            binance.candle(1_796_081_846_000);
+        },
+    );
     assert_eq!(
         trace,
         [
@@ -306,19 +322,25 @@ fn buys_stop_while_bnb_is_low() {
 #[test]
 fn what_binance_rms_lets_through() {
     let script = &["0.000105", "-0.0001", "0"];
-    let trace = run_pipeline(scripted(script), Some(BNB_FREE), ack, async |binance| {
-        binance.candle(1_796_081_833_000);
-        let id = binance.order().await;
-        binance.stream(replay(BNB_RUN, 3..=5, &id));
-        binance.until("free BNB: 0.01997694").await;
+    let trace = run_pipeline(
+        scripted(script),
+        Some(BNB_FREE),
+        None,
+        ack,
+        async |binance| {
+            binance.candle(1_796_081_833_000);
+            let id = binance.order().await;
+            binance.stream(replay(BNB_RUN, 3..=5, &id));
+            binance.until("free BNB: 0.01997694").await;
 
-        binance.candle(1_796_081_835_000);
-        let id = binance.order().await;
-        binance.stream(replay(BNB_RUN, 6..=8, &id));
-        binance.until("free BNB: 0.01996888").await;
+            binance.candle(1_796_081_835_000);
+            let id = binance.order().await;
+            binance.stream(replay(BNB_RUN, 6..=8, &id));
+            binance.until("free BNB: 0.01996888").await;
 
-        binance.candle(1_796_081_836_000);
-    });
+            binance.candle(1_796_081_836_000);
+        },
+    );
     assert_eq!(
         trace,
         [
@@ -354,7 +376,7 @@ fn the_cycle_strategy() {
         let done = cycle.done();
         (cycle, done)
     };
-    let trace = run_pipeline(cycle, Some(BNB_FREE), ack, async |binance| {
+    let trace = run_pipeline(cycle, Some(BNB_FREE), None, ack, async |binance| {
         binance.candle(1_796_081_833_000);
         let id = binance.order().await;
         binance.stream(replay(BNB_RUN, 3..=5, &id));
@@ -390,12 +412,71 @@ fn the_cycle_strategy() {
     );
 }
 
+/// Restarted while holding: the journal says so, so nothing is bought again, and the hold ends
+/// on time. Then the journal holds nothing.
+#[test]
+fn the_cycle_strategy_restarted_while_holding() {
+    let temp = Temp::new("restarted");
+    let path = temp.file("demo-cycle.json");
+    std::fs::write(
+        &path,
+        r#"{"held": {"BTCUSDT": {"position": "0.0001", "order": "01a22ed1-d591-7147-86de-0d010f5e620e",
+           "price": "59719.71", "at": "2026-11-30T23:37:14.141Z"}}, "sent": []}"#,
+    )
+    .unwrap();
+    let config = Config {
+        instrument: btc(),
+        quantity: Quantity::from_str_unchecked("0.0001").non_zero().unwrap(),
+        cycles: 1,
+        candles: NonZeroU32::new(2).unwrap(),
+    };
+    let cycle = move || {
+        let cycle = Cycle::new(config);
+        let done = cycle.done();
+        (cycle, done)
+    };
+    let journal = Journal::open(&path).unwrap();
+    let trace = run_pipeline(cycle, Some(BNB_FREE), Some(journal), ack, async |binance| {
+        binance.candle(1_796_081_833_000);
+        binance.candle(1_796_081_834_000);
+
+        binance.candle(1_796_081_835_000);
+        let id = binance.order().await;
+        binance.stream(replay(BNB_RUN, 6..=8, &id));
+        binance.until("free BNB: 0.01996888").await;
+        binance.candle(1_796_081_836_000);
+
+        binance.candle(1_796_081_837_000);
+    });
+    assert_eq!(
+        trace,
+        [
+            "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "23:37:13.000  candle, held 0.0001, want 0.0001",
+            "23:37:14.000  candle, held 0.0001, want 0.0001",
+            "23:37:15.000  candle, held 0.0001, want 0",
+            "23:37:15.000  send Market Sell 0.0001",
+            "23:37:15.072  ack",
+            "23:37:15.072  fill Sell 0.0001 @ 59719.7, held 0",
+            "23:37:15.072  DEBUG free BNB: 0.01996888",
+            "23:37:16.000  candle, held 0, want 0",
+            "23:37:17.000  candle, held 0, want 0",
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{\n  \"held\": {},\n  \"sent\": []\n}"
+    );
+}
+
 /// Runs the pipeline over the strategy `strategy` makes, until the flag it gives with it is set.
 /// REST answers with `answer`; `scenario` plays Binance's streams. With `bnb_free`, fees are
-/// charged: the startup check found that much free BNB.
+/// charged: the startup check found that much free BNB. With a `journal`, the run starts holding
+/// what it says, and keeps it.
 fn run_pipeline<S: Traded<Record> + 'static>(
     strategy: impl FnOnce() -> (S, Rc<Cell<bool>>) + Send + 'static,
     bnb_free: Option<&'static str>,
+    journal: Option<Journal>,
     answer: impl Fn(&HttpRequest) -> Answer + Send + Sync + 'static,
     scenario: impl AsyncFnOnce(&mut Binance),
 ) -> Vec<String> {
@@ -404,7 +485,7 @@ fn run_pipeline<S: Traded<Record> + 'static>(
     let rest = runtime.block_on(Rest::start(answer));
     let venue = venue(&server.url, &rest.url);
     let (lines_tx, lines) = unbounded_channel();
-    let engine = std::thread::spawn(move || traced(venue, strategy, bnb_free, lines_tx));
+    let engine = std::thread::spawn(move || traced(venue, strategy, bnb_free, journal, lines_tx));
     // Kept until the engine is done: dropping it closes the streams.
     let _binance = runtime.block_on(async {
         let mut binance = Binance::connect(server, rest, lines).await;
@@ -460,6 +541,7 @@ fn traced<S: Traded<Record>>(
     venue: Venue,
     strategy: impl FnOnce() -> (S, Rc<Cell<bool>>),
     bnb_free: Option<&str>,
+    journal: Option<Journal>,
     lines: UnboundedSender<String>,
 ) -> Vec<String> {
     let listed = listed();
@@ -478,18 +560,23 @@ fn traced<S: Traded<Record>>(
     };
     let subscriber = tracing_subscriber::registry().with(capture);
     tracing::subscriber::with_default(subscriber, || {
-        let live = LiveQueue::start(venue, "BTCUSDT".to_string(), MARKET, USER, observed).unwrap();
+        let mut pf = Portfolio::new();
+        for fill in journal.iter().flat_map(Journal::held) {
+            pf.push_fill(fill);
+        }
+        let live = LiveQueue::start(
+            venue,
+            "BTCUSDT".to_string(),
+            MARKET,
+            USER,
+            observed,
+            journal,
+        )
+        .unwrap();
         let (strategy, done) = strategy();
         let mut queue = Recorder { inner: live, done };
         let mut strategy = Logged { inner: strategy };
-        run(
-            &mut queue,
-            &mut strategy,
-            Oms::default(),
-            Portfolio::new(),
-            &rms,
-            &clock,
-        );
+        run(&mut queue, &mut strategy, Oms::default(), pf, &rms, &clock);
     });
     std::mem::take(&mut *trace.lock().unwrap())
 }

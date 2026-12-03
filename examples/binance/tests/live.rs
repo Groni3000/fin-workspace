@@ -88,6 +88,7 @@ fn start(venue: Venue) -> LiveQueue {
         WATCHDOG,
         PATIENT,
         Observed::default(),
+        None,
     )
     .unwrap()
 }
@@ -178,6 +179,7 @@ fn reports_come_out_at_their_time_and_the_clock_never_goes_back() {
         WATCHDOG,
         PATIENT,
         observed.clone(),
+        None,
     )
     .unwrap();
     let (mut market, mut user): (Option<Connection>, Option<Connection>) = (None, None);

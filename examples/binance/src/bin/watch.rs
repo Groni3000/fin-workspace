@@ -64,6 +64,7 @@ fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         feed::Watchdog::default(),
         user_feed::Watchdog::default(),
         Observed::default(),
+        None,
     )?;
     run(
         &mut queue,
