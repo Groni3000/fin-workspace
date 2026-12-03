@@ -2,17 +2,21 @@
 
 mod common;
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use binance_example::feed::Watchdog;
 use binance_example::instruments;
 use binance_example::live::{LiveQueue, Venue};
+use binance_example::orders::BoxError;
 use binance_example::rms::Observed;
 use binance_example::user_feed;
 use binance_sdk::config::{
     ConfigurationRestApi, ConfigurationWebsocketApi, ConfigurationWebsocketStreams,
 };
 use binance_sdk::spot::{SpotRestApi, SpotWsApi, SpotWsStreams};
+use common::rest::{Answer, Rest};
 use common::{
     A_WHILE, Command, Connection, SESSION_STATUS, Server, USER_DATA_SUBSCRIBE, candle_at, trade_at,
     unreachable_url,
@@ -20,7 +24,7 @@ use common::{
 use engine::event::{EventSource, Kind};
 use mdata::{HasTimestamp, HasVolume};
 use oms::order::OrderBuilder;
-use oms::protocol::{ExecEvent, Request, RequestSink};
+use oms::protocol::{ExecEvent, RejectReason, Request, RequestSink};
 use tokio::runtime::Runtime;
 use tradeprim::Side;
 use tradeprim::position::NonZeroQuantity;
@@ -45,22 +49,15 @@ const PATIENT: user_feed::Watchdog = user_feed::Watchdog {
 const T0: i64 = 1_795_657_565_000_000_000;
 const SEC: i64 = 1_000_000_000;
 
-/// Market data from `url`; the user data stream and REST go nowhere, and the user feed doesn't
-/// give up within a test.
-fn venue(url: String) -> Venue {
+/// Market data from `market`, the user data stream from `user`, REST from `rest` (nowhere if
+/// `None`, so an order's answer says nothing).
+fn venue(market: String, user: String, rest: Option<String>) -> Venue {
     let nowhere = Runtime::new().unwrap().block_on(unreachable_url());
-    venue_with_user(url, nowhere)
-}
-
-/// Market data from `market`, the user data stream from `user`; REST goes nowhere, so an
-/// order's answer says nothing.
-fn venue_with_user(market: String, user: String) -> Venue {
     let streams = ConfigurationWebsocketStreams::builder()
         .ws_url(market)
         .reconnect_delay(100)
         .build()
         .unwrap();
-    let nowhere = Runtime::new().unwrap().block_on(unreachable_url());
     let api = ConfigurationWebsocketApi::builder()
         .api_key("key".to_string())
         .api_secret("secret".to_string())
@@ -70,7 +67,7 @@ fn venue_with_user(market: String, user: String) -> Venue {
     let client = ConfigurationRestApi::builder()
         .api_key("key".to_string())
         .api_secret("secret".to_string())
-        .base_path(nowhere.replace("ws://", "http://"))
+        .base_path(rest.unwrap_or_else(|| nowhere.replace("ws://", "http://")))
         .build()
         .unwrap();
     Venue {
@@ -81,37 +78,83 @@ fn venue_with_user(market: String, user: String) -> Venue {
     }
 }
 
-fn start(venue: Venue) -> LiveQueue {
-    LiveQueue::start(
-        venue,
+/// Binance's side, once the queue is up.
+struct Binance {
+    _runtime: Runtime,
+    server: Server,
+    market: Connection,
+    user: Connection,
+}
+
+/// Starts the queue against a fake Binance, playing Binance's side on another thread until the
+/// queue is up: both streams subscribed, and a first candle, an empty one (not handed out).
+fn started(observed: Observed, rest: Option<String>) -> (LiveQueue, Binance) {
+    let (queue, binance) = start(Some(candle_at(0)), observed, rest);
+    (queue.unwrap(), binance)
+}
+
+/// Starts the queue against a fake Binance that subscribes both streams and then sends `first`.
+fn start(
+    first: Option<String>,
+    observed: Observed,
+    rest: Option<String>,
+) -> (Result<LiveQueue, BoxError>, Binance) {
+    let runtime = Runtime::new().unwrap();
+    let mut server = runtime.block_on(Server::start());
+    let url = server.url.clone();
+    let handle = runtime.handle().clone();
+    let binance = std::thread::spawn(move || {
+        handle.block_on(async move {
+            let (mut market, mut user) = (None, None);
+            for _ in 0..2 {
+                let mut connection = server.next_connection().await;
+                let first = connection.next_received().await;
+                if method(&first) == USER_DATA_SUBSCRIBE {
+                    let status = connection.next_received().await;
+                    assert_eq!(method(&status), SESSION_STATUS);
+                    user = Some(connection);
+                } else {
+                    market = Some(connection);
+                }
+            }
+            let market = market.unwrap();
+            if let Some(first) = first {
+                market.send(Command::Send(first));
+            }
+            (server, market, user.unwrap())
+        })
+    });
+    let queue = LiveQueue::start(
+        venue(url.clone(), url, rest),
         "BTCUSDT".to_string(),
         WATCHDOG,
         PATIENT,
-        Observed::default(),
+        observed,
         None,
-    )
-    .unwrap()
+    );
+    let (server, market, user) = binance.join().unwrap();
+    let binance = Binance {
+        _runtime: runtime,
+        server,
+        market,
+        user,
+    };
+    (queue, binance)
 }
 
 /// Empty candles are skipped, a gap is only logged, and every event carries the candle's own
 /// time; an invalid message comes out at the time of the last candle.
 #[test]
 fn candles_come_out_at_their_own_time() {
-    let server_runtime = Runtime::new().unwrap();
-    let mut server = server_runtime.block_on(Server::start());
-    let mut queue = start(venue(server.url.clone()));
-    let mut connection = server_runtime.block_on(server.next_connection());
-    server_runtime.block_on(connection.assert_subscribed());
-
+    let (mut queue, binance) = started(Observed::default(), None);
     for message in [
-        candle_at(0),
         trade_at(1),
         candle_at(2),
         trade_at(3),
         trade_at(5),
         "nope".to_string(),
     ] {
-        connection.send(Command::Send(message));
+        binance.market.send(Command::Send(message));
     }
     let mut candle = |at: i64| {
         let event = queue.next_event().expect("an event");
@@ -140,11 +183,85 @@ fn candles_come_out_at_their_own_time() {
 }
 
 #[test]
-#[should_panic(expected = "market data lost: no candle for ")]
-fn losing_the_feed_panics() {
+fn losing_the_feed_before_the_start_fails_it() {
     let url = Runtime::new().unwrap().block_on(unreachable_url());
-    let mut queue = start(venue(url));
+    let started = LiveQueue::start(
+        venue(url.clone(), url, None),
+        "BTCUSDT".to_string(),
+        WATCHDOG,
+        PATIENT,
+        Observed::default(),
+        None,
+    );
+    let Err(error) = started else {
+        panic!("started without market data")
+    };
+    let error = error.to_string();
+    assert!(
+        error.starts_with("market data lost before the start: no candle for "),
+        "{error}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "market data lost: no candle for ")]
+fn losing_the_feed_after_the_start_panics() {
+    let (mut queue, _binance) = started(Observed::default(), None);
     queue.next_event();
+}
+
+/// Both streams subscribe, no candle comes: no start.
+#[test]
+fn the_start_waits_for_a_candle() {
+    let (started, _binance) = start(None, Observed::default(), None);
+    let Err(error) = started else {
+        panic!("started without a candle")
+    };
+    let error = error.to_string();
+    assert!(
+        error.starts_with("market data lost before the start: no candle for "),
+        "{error}"
+    );
+}
+
+/// Candles come, the user data stream never subscribes: no start.
+#[test]
+fn the_start_waits_for_the_user_data_stream() {
+    let runtime = Runtime::new().unwrap();
+    let mut server = runtime.block_on(Server::start());
+    let market = server.url.clone();
+    let nowhere = runtime.block_on(unreachable_url());
+    let handle = runtime.handle().clone();
+    let candles = std::thread::spawn(move || {
+        handle.block_on(async move {
+            let mut connection = server.next_connection().await;
+            connection.assert_subscribed().await;
+            connection.send(Command::Send(candle_at(0)));
+            connection.send(Command::Send(trade_at(1)));
+            (server, connection)
+        })
+    });
+    let hasty = user_feed::Watchdog {
+        give_up: Duration::from_secs(1),
+        ..PATIENT
+    };
+    let started = LiveQueue::start(
+        venue(market, nowhere, None),
+        "BTCUSDT".to_string(),
+        WATCHDOG,
+        hasty,
+        Observed::default(),
+        None,
+    );
+    let _binance = candles.join().unwrap();
+    let Err(error) = started else {
+        panic!("started without the user data stream")
+    };
+    let error = error.to_string();
+    assert!(
+        error.starts_with("user data stream lost before the start: not subscribed for "),
+        "{error}"
+    );
 }
 
 /// A demo buy's `NEW`, `TRADE` and the balances after it
@@ -170,35 +287,9 @@ fn method(request: &str) -> String {
 /// comes out at it: the clock never goes back. The RMS gets the last price and the free BNB.
 #[test]
 fn reports_come_out_at_their_time_and_the_clock_never_goes_back() {
-    let server_runtime = Runtime::new().unwrap();
-    let mut server = server_runtime.block_on(Server::start());
     let observed = Observed::default();
-    let mut queue = LiveQueue::start(
-        venue_with_user(server.url.clone(), server.url.clone()),
-        "BTCUSDT".to_string(),
-        WATCHDOG,
-        PATIENT,
-        observed.clone(),
-        None,
-    )
-    .unwrap();
-    let (mut market, mut user): (Option<Connection>, Option<Connection>) = (None, None);
-    for _ in 0..2 {
-        let mut connection = server_runtime.block_on(server.next_connection());
-        let first = server_runtime.block_on(connection.next_received());
-        if method(&first) == USER_DATA_SUBSCRIBE {
-            let status = server_runtime.block_on(connection.next_received());
-            assert_eq!(method(&status), SESSION_STATUS);
-            user = Some(connection);
-        } else {
-            market = Some(connection);
-        }
-    }
-    let (market, user) = (market.unwrap(), user.unwrap());
-    // The status check answered: subscribed by the time the feed has sent it on.
-    std::thread::sleep(A_WHILE);
-
-    market.send(Command::Send(candle_at(0)));
+    let (mut queue, binance) = started(observed.clone(), None);
+    let Binance { market, user, .. } = &binance;
     market.send(Command::Send(trade_at(1)));
     assert_eq!(queue.next_event().unwrap().ts(), T0 + SEC);
 
@@ -238,4 +329,84 @@ fn reports_come_out_at_their_time_and_the_clock_never_goes_back() {
     let btc = instruments::btc_usdt().instrument;
     assert_eq!(observed.price(&btc).unwrap().to_string(), "60760.01");
     assert_eq!(observed.bnb().unwrap().to_string(), "0");
+}
+
+/// The user data stream drops, and its first subscriptions again are refused. Meanwhile every
+/// order is rejected ("the stream is down"), and answered with a new one, as the OMS does: the
+/// subscription still comes through, and an order goes out.
+#[test]
+fn rejects_answered_with_orders_dont_keep_the_subscription_waiting() {
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&posts);
+    let rest_runtime = Runtime::new().unwrap();
+    let rest = rest_runtime.block_on(Rest::start(move |request| {
+        if request.method == "POST" {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+        Answer::Json(200, include_str!("fixtures/demo-ack.json").to_string())
+    }));
+    let (mut queue, binance) = started(Observed::default(), Some(rest.url.clone()));
+    let Binance {
+        server,
+        market,
+        user,
+        ..
+    } = binance;
+    server.refuse_subscriptions(10);
+    user.send(Command::Drop);
+
+    // Candles keep coming, so the queue always has something to hand out.
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let candles = std::thread::spawn(move || {
+        for s in 1.. {
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            market.send(Command::Send(trade_at(s)));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let buy = || {
+        let quantity = NonZeroQuantity::new("0.0001".parse().unwrap()).unwrap();
+        OrderBuilder::new(instruments::btc_usdt().instrument, Side::Buy, quantity)
+            .verify()
+            .unwrap()
+            .build()
+    };
+    // Orders may go out before the queue learns of the drop: the one that counts goes out after
+    // a refusal.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (mut pending, mut refused, mut posted) = (None, 0, 0);
+    loop {
+        let now_posted = posts.load(Ordering::SeqCst);
+        if now_posted > posted {
+            posted = now_posted;
+            pending = None;
+            if refused > 0 {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{refused} refused, none went out after"
+        );
+        if pending.is_none() {
+            let order = buy();
+            pending = Some(order.order_id());
+            queue.submit(Request::SendOrder(order));
+        }
+        let event = queue.next_event().unwrap();
+        if let Kind::Exec(ExecEvent::Reject(id, RejectReason::Venue(why))) = event.kind() {
+            assert_eq!(Some(*id), pending);
+            assert_eq!(
+                why,
+                "the user data stream is down: nothing would follow the order"
+            );
+            pending = None;
+            refused += 1;
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    candles.join().unwrap();
 }

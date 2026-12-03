@@ -5,7 +5,7 @@
 //! unbounded, so neither side ever waits for the other.
 
 use std::future::Future;
-use std::sync::mpsc::{self, RecvError, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvError, RecvTimeoutError, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -66,6 +66,11 @@ impl<E, Q> Bridge<E, Q> {
     /// them, an error.
     pub fn recv(&self) -> Result<E, RecvError> {
         self.events.recv()
+    }
+
+    /// The next event if there is one, without waiting.
+    pub fn try_recv(&self) -> Result<E, TryRecvError> {
+        self.events.try_recv()
     }
 
     /// Like [`Bridge::recv`], giving up after `timeout`.

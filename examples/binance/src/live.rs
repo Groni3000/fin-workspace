@@ -83,6 +83,8 @@ impl Venue {
 /// - Gaps and reconnects are logged, nothing more.
 /// - [`FeedEvent::Lost`] and [`UserEvent::Lost`] panic: without market data, or without the
 ///   stream that follows our orders, the run can't go on.
+/// - What it answers a request with itself (a reject) waits behind what has already come in:
+///   an OMS answering a reject with a new order mustn't keep the feeds waiting.
 ///
 /// Dropping it stops the feeds.
 pub struct LiveQueue {
@@ -91,6 +93,8 @@ pub struct LiveQueue {
     /// The last price of each instrument and the free BNB, for the RMS.
     observed: Observed,
     ready: VecDeque<(i64, Kind<Tagged<Ohlcv>>)>,
+    /// The executor's answers to requests, out after `ready`.
+    answers: VecDeque<(i64, Kind<Tagged<Ohlcv>>)>,
     /// The time of the last event, ns.
     now: i64,
 }
@@ -99,6 +103,10 @@ impl LiveQueue {
     /// Starts the feed of `symbol` (as Binance spells it, e.g. `BTCUSDT`), the account's user
     /// data feed and the executor, on a thread of their own. What the RMS needs of what they
     /// bring goes into `observed`. With a `journal`, the executor keeps it.
+    ///
+    /// Returns once the user data stream has subscribed and the first candle has come, empty or
+    /// not: before that, an order couldn't be followed. Fails if a feed gives up first, after
+    /// its watchdog's `give_up`.
     pub fn start(
         venue: Venue,
         symbol: String,
@@ -106,7 +114,7 @@ impl LiveQueue {
         user: user_feed::Watchdog,
         observed: Observed,
         journal: Option<Journal>,
-    ) -> std::io::Result<Self> {
+    ) -> Result<Self, BoxError> {
         let Venue {
             streams,
             api,
@@ -121,13 +129,60 @@ impl LiveQueue {
                 executor::serve(&client, requests, &events, &resolve_at),
             );
         })?;
-        Ok(Self {
+        let mut queue = Self {
             bridge,
             executor: journal.map_or_else(Executor::new, Executor::with_journal),
             observed,
             ready: VecDeque::new(),
+            answers: VecDeque::new(),
             now: 0,
-        })
+        };
+        queue.until_up()?;
+        Ok(queue)
+    }
+
+    fn until_up(&mut self) -> Result<(), String> {
+        let (mut subscribed, mut candle) = (false, false);
+        while !(subscribed && candle) {
+            let incoming = self
+                .bridge
+                .recv()
+                .map_err(|_| "the feeds' thread has ended".to_string())?;
+            match &incoming {
+                Incoming::Market(FeedEvent::Lost { blind, reason }) => {
+                    return Err(format!(
+                        "market data lost before the start: no candle for {blind:?}; the last attempt: {reason}"
+                    ));
+                }
+                Incoming::User(UserEvent::Lost { blind, reason }) => {
+                    return Err(format!(
+                        "user data stream lost before the start: not subscribed for {blind:?}; the last attempt: {reason}"
+                    ));
+                }
+                Incoming::Market(FeedEvent::Kline(_)) => candle = true,
+                Incoming::User(UserEvent::Subscribed) => subscribed = true,
+                _ => {}
+            }
+            self.on_incoming(incoming);
+        }
+        Ok(())
+    }
+
+    fn on_incoming(&mut self, incoming: Incoming) {
+        let mut out = Out::default();
+        match incoming {
+            Incoming::Market(event) => self.on_market(event),
+            Incoming::User(UserEvent::Invalid { raw, error }) => {
+                let error = Box::new(Invalid { raw, error });
+                self.ready.push_back((self.now, Kind::FeedError(error)));
+            }
+            Incoming::User(UserEvent::Update(Update::Balances(free))) => {
+                self.observed.on_balances(&free);
+            }
+            Incoming::User(event) => self.executor.on_user(event, &mut out),
+            Incoming::Venue(reply) => self.executor.on_reply(self.now, reply, &mut out),
+        }
+        self.take(out);
     }
 
     fn on_market(&mut self, event: FeedEvent) {
@@ -178,24 +233,17 @@ impl EventSource for LiveQueue {
     /// without saying why (it panicked; dropping the queue resumes the panic).
     fn next_event(&mut self) -> Option<Event<Tagged<Ohlcv>>> {
         loop {
-            if let Some((ts, kind)) = self.ready.pop_front() {
+            if self.ready.is_empty() && !self.answers.is_empty() {
+                while let Ok(incoming) = self.bridge.try_recv() {
+                    self.on_incoming(incoming);
+                }
+            }
+            if let Some((ts, kind)) = self.ready.pop_front().or_else(|| self.answers.pop_front()) {
                 self.now = self.now.max(ts);
                 return Some(Event::new(self.now, kind));
             }
-            let mut out = Out::default();
-            match self.bridge.recv().ok()? {
-                Incoming::Market(event) => self.on_market(event),
-                Incoming::User(UserEvent::Invalid { raw, error }) => {
-                    let error = Box::new(Invalid { raw, error });
-                    self.ready.push_back((self.now, Kind::FeedError(error)));
-                }
-                Incoming::User(UserEvent::Update(Update::Balances(free))) => {
-                    self.observed.on_balances(&free);
-                }
-                Incoming::User(event) => self.executor.on_user(event, &mut out),
-                Incoming::Venue(reply) => self.executor.on_reply(self.now, reply, &mut out),
-            }
-            self.take(out);
+            let incoming = self.bridge.recv().ok()?;
+            self.on_incoming(incoming);
         }
     }
 }
@@ -206,6 +254,12 @@ impl RequestSink for LiveQueue {
     fn submit(&mut self, req: Request) {
         let mut out = Out::default();
         self.executor.submit(self.now, req, &mut out);
+        let answers = std::mem::take(&mut out.events);
+        self.answers.extend(
+            answers
+                .into_iter()
+                .map(|(ts, event)| (ts, Kind::Exec(event))),
+        );
         self.take(out);
     }
 }
