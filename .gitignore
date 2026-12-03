@@ -38,3 +38,4 @@ indicators/old_tests/tests/
 examples/binance/profiles.toml
 examples/binance/recordings/
 examples/binance/logs/
+examples/binance/journal/

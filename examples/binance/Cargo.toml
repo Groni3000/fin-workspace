@@ -28,7 +28,8 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 toml = "1"
 tracing = "0.1"
-tradeprim = { path = "../../tradeprim" }
+# `serde`: quantities and prices in the journal.
+tradeprim = { path = "../../tradeprim", features = ["serde"] }
 # Client order ids: the kind of UUID an `oms::OrderId` holds.
 uuid = { version = "1", features = ["v7"] }
 

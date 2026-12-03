@@ -35,6 +35,7 @@ use tradeprim::Side;
 
 use crate::account::{self, OrderState};
 use crate::instruments::{self, Listed};
+use crate::journal::Journal;
 use crate::orders::BoxError;
 use crate::user_feed::UserEvent;
 use crate::user_stream::{Trade, Update};
@@ -123,6 +124,7 @@ pub struct Executor {
     in_flight: HashMap<OrderId, InFlight>,
     given_up: HashMap<OrderId, GivenUp>,
     seen_trades: HashSet<i64>,
+    journal: Option<Journal>,
 }
 
 impl Executor {
@@ -133,6 +135,15 @@ impl Executor {
             in_flight: HashMap::new(),
             given_up: HashMap::new(),
             seen_trades: HashSet::new(),
+            journal: None,
+        }
+    }
+
+    /// Keeps `journal`: an order goes out only once it's on record.
+    pub fn with_journal(journal: Journal) -> Self {
+        Self {
+            journal: Some(journal),
+            ..Self::new()
         }
     }
 
@@ -178,6 +189,15 @@ impl Executor {
             out.events.push_back(reject(RejectReason::Venue(reason)));
             return;
         };
+        if let Some(journal) = &mut self.journal
+            && let Err(e) =
+                journal.sending(id, &listed, order.side(), order.quantity().qty(), time(now))
+        {
+            tracing::error!(order_id = %id, error = %e, "the journal can't be written: the order isn't sent");
+            let reason = format!("not sent, the journal can't be written: {e}");
+            out.events.push_back(reject(RejectReason::Venue(reason)));
+            return;
+        }
         let sent = format!(
             "sent at {}: market {:?} {} {}",
             time(now),
@@ -255,7 +275,7 @@ impl Executor {
                 if matches!(event, ExecEvent::Ack(_)) {
                     order.placement = Placement::Placed;
                 } else {
-                    self.in_flight.remove(&id);
+                    self.end(id);
                 }
                 out.events.push_back((nanos(at), event));
             }
@@ -295,8 +315,13 @@ impl Executor {
             return;
         };
         order.placement = Placement::Placed;
+        if let Some(journal) = &mut self.journal
+            && let Err(e) = journal.traded(&trade)
+        {
+            tracing::error!(order_id = %id, trade = trade.id, error = %e, "the journal can't be written: behind until the next write");
+        }
         if order_filled {
-            self.in_flight.remove(&id);
+            self.end(id);
         }
         let charged = trade
             .fee
@@ -321,7 +346,7 @@ impl Executor {
         match reply {
             Reply::Placed(id) => self.placed(id, Placement::Placed, out),
             Reply::Refused(id, why) => {
-                if self.in_flight.remove(&id).is_some() {
+                if self.end(id).is_some() {
                     let event = ExecEvent::Reject(id, RejectReason::Venue(why));
                     out.events.push_back((now, event));
                 }
@@ -369,7 +394,7 @@ impl Executor {
             tracing::error!(order_id = %id, ?lookups, "lookups didn't find an order the stream reported");
             return;
         }
-        let order = self.in_flight.remove(&id).expect("in flight");
+        let order = self.end(id).expect("in flight");
         let mut history = order.history;
         history.extend(lookups);
         let reason =
@@ -433,8 +458,19 @@ impl Executor {
             // Still working: the stream reports the rest.
             _ => return,
         };
-        self.in_flight.remove(&id);
+        self.end(id);
         out.events.extend(end.map(|end| (now, end)));
+    }
+
+    /// Order `id` is over: out of flight, and off the journal's record.
+    fn end(&mut self, id: OrderId) -> Option<InFlight> {
+        let order = self.in_flight.remove(&id)?;
+        if let Some(journal) = &mut self.journal
+            && let Err(e) = journal.ended(id)
+        {
+            tracing::error!(order_id = %id, error = %e, "the journal can't be written: behind until the next write");
+        }
+        Some(order)
     }
 }
 
