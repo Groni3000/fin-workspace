@@ -533,7 +533,7 @@ fn refusal(e: &ConnectorError) -> String {
     }
 }
 
-async fn look_up(
+pub(crate) async fn look_up(
     client: &RestApi,
     listed: &Listed,
     id: OrderId,

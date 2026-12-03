@@ -6,6 +6,7 @@ pub mod executor;
 pub mod feed;
 pub mod gap;
 pub mod instruments;
+pub mod journal;
 pub mod kline;
 pub mod live;
 pub mod orders;
