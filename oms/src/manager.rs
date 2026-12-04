@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use foldhash::{HashMap, HashSet};
 
 use instrid::instruments::Instrument;
@@ -9,15 +11,33 @@ use crate::{
     fill::Fill,
     order::{FillOutcome, New, Order, OrderBuilder, OrderType, Working},
     portfolio::Portfolio,
-    protocol::{ExecEvent, Request, RequestSink},
+    protocol::{ExecEvent, Request, RequestSink, Timer},
     rms::Rms,
 };
+
+/// How long an instrument waits after its first reject in a row before a new order goes out.
+/// Each reject in a row doubles it, up to [`BACKOFF_MAX`].
+pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
 #[derive(Default, Debug)]
 pub struct Oms {
     unacked: HashMap<OrderId, Order<New>>,
     working: HashMap<OrderId, Order<Working>>,
     pending_cancels: HashSet<OrderId>,
+    /// Instruments with a reject in a row.
+    backoff: HashMap<Instrument, Backoff>,
+    /// Timers to start at the next reconcile, in the order of the rejects.
+    to_start: Vec<(Instrument, Duration)>,
+}
+
+/// An instrument's rejects in a row.
+#[derive(Debug)]
+struct Backoff {
+    /// No new order until its timer comes due.
+    waiting: bool,
+    /// The wait after the next reject.
+    next: Duration,
 }
 
 impl Oms {
@@ -30,6 +50,8 @@ impl Oms {
             unacked,
             working,
             pending_cancels,
+            backoff: HashMap::default(),
+            to_start: Vec::new(),
         }
     }
 
@@ -80,6 +102,7 @@ impl Oms {
         match order {
             Some(o) => {
                 self.pending_cancels.remove(&o.order_id());
+                self.back_off(o.instrument());
                 pf.push_order(o.into_rejected());
             }
             None => {
@@ -88,10 +111,50 @@ impl Oms {
         }
     }
 
+    /// No new order for `instrument` until its timer comes due. A reject while it already waits
+    /// changes nothing: it was sent before the wait began.
+    fn back_off(&mut self, instrument: Instrument) {
+        let backoff = self.backoff.entry(instrument).or_insert(Backoff {
+            waiting: false,
+            next: BACKOFF_FIRST,
+        });
+        if backoff.waiting {
+            return;
+        }
+        let wait = backoff.next;
+        backoff.waiting = true;
+        backoff.next = (wait * 2).min(BACKOFF_MAX);
+        tracing::warn!(target: EXEC_TARGET, %instrument, "no new order for {wait:?}");
+        self.to_start.push((instrument, wait));
+    }
+
+    /// The wait after a reject is over: orders for `instrument` may go out again.
+    pub fn on_backoff_over(&mut self, instrument: &Instrument) {
+        if let Some(backoff) = self.backoff.get_mut(instrument) {
+            backoff.waiting = false;
+            tracing::info!(target: EXEC_TARGET, %instrument, "orders may go out again");
+        }
+    }
+
+    /// An order for `instrument` went through: the next reject waits [`BACKOFF_FIRST`] again.
+    fn went_through(&mut self, instrument: Instrument) {
+        if let Some(backoff) = self.backoff.get_mut(&instrument) {
+            backoff.next = BACKOFF_FIRST;
+        }
+    }
+
+    /// Waiting after a reject: no new order goes out.
+    fn waiting(&self, instrument: &Instrument) -> bool {
+        self.backoff
+            .get(instrument)
+            .is_some_and(|backoff| backoff.waiting)
+    }
+
     /// remove from unacked and insert into working, converting state to `Working`
     fn on_ack(&mut self, order_id: &OrderId) {
         if let Some(order) = self.unacked.remove(order_id) {
             tracing::info!(target: EXEC_TARGET, order_id = ?order_id, side = ?order.side(), qty = %order.quantity().qty(), "ack");
+            self.went_through(order.instrument());
             self.working.insert(*order_id, order.into_working());
         } else {
             // There may be case where Ack arrives after Fill (which means order can be in working).
@@ -104,6 +167,7 @@ impl Oms {
     fn on_fill(&mut self, fill: &Fill, pf: &mut Portfolio) {
         // regardless - push fill - it's reported by executor => it's real
         pf.push_fill(*fill);
+        self.went_through(fill.instrument());
         tracing::info!(target: EXEC_TARGET,
             order_id = ?fill.order_id(),
             instrument = %fill.instrument(),
@@ -179,7 +243,10 @@ impl Oms {
                     continue;
                 }
 
-                if self.unacked.contains_key(id) || self.working.contains_key(id) {
+                if self.unacked.contains_key(id)
+                    || self.working.contains_key(id)
+                    || self.waiting(&order.instrument())
+                {
                     continue;
                 }
                 if !rms.approve_order(&order, pf) {
@@ -205,6 +272,9 @@ impl Oms {
         sink: &mut S,
     ) {
         for (instr, want) in desired {
+            if self.waiting(instr) {
+                continue;
+            }
             let dp_raw = rms.clamp_position(instr, *want.dp(), pf);
             let rp_raw = pf.position(instr);
 
@@ -271,6 +341,9 @@ impl Oms {
         rms: &R,
         sink: &mut S,
     ) {
+        for (instrument, wait) in self.to_start.drain(..) {
+            sink.submit(Request::StartTimer(Timer::Backoff(instrument), wait));
+        }
         if !rms.trading_allowed(pf) {
             return;
         }

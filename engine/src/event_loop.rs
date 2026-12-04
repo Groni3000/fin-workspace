@@ -18,7 +18,7 @@ use crate::{
 /// 1. `clock` is set to the event's time, so log lines carry it.
 /// 2. An executor's event goes to the OMS first, so `pf` already holds a fill when...
 /// 3. ...the strategy sees the event and updates what it wants. The timers it asks for go to
-///    `queue`.
+///    `queue`. The OMS's own timers (the wait after a reject) go to the OMS only.
 /// 4. The OMS closes the gap between what the strategy wants and what's held or working,
 ///    sending its requests to `queue`.
 ///
@@ -51,11 +51,15 @@ where
         match event.kind() {
             Kind::Exec(exec) => oms.on_exec(exec, &mut pf),
             Kind::FeedError(err) => tracing::warn!(error = %err, "feed error"),
-            Kind::MarketData(_) | Kind::Timer(_) => {}
+            Kind::Timer(Timer::Backoff(instrument)) => oms.on_backoff_over(instrument),
+            Kind::MarketData(_) | Kind::Timer(Timer::Strategy(_)) => {}
         }
-        strategy.on_event(&event, &pf, &mut timers);
-        for (key, after) in timers.drain() {
-            queue.submit(Request::StartTimer(Timer::Strategy(key), after));
+        // The OMS's own timers are none of the strategy's business.
+        if !matches!(event.kind(), Kind::Timer(Timer::Backoff(_))) {
+            strategy.on_event(&event, &pf, &mut timers);
+            for (key, after) in timers.drain() {
+                queue.submit(Request::StartTimer(Timer::Strategy(key), after));
+            }
         }
 
         oms.reconcile(strategy.desired(), &pf, rms, queue);

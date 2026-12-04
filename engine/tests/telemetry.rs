@@ -128,7 +128,8 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
     oms.reconcile(&desired, &pf, &rms, &mut sent);
     oms.on_exec(&ExecEvent::CancelResponse(lmt.order_id(), true), &mut pf);
 
-    // A new limit goes out and is rejected; then a fill nobody knows about.
+    // A new limit goes out and is rejected, the wait after it ends; then a fill nobody knows
+    // about.
     let want = desired.get_mut(&spy()).expect("still there");
     want.set_desired_orders(vec![limit("1", "98")]);
     oms.reconcile(&desired, &pf, &rms, &mut sent);
@@ -137,6 +138,7 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
         &ExecEvent::Reject(rejected.order_id(), RejectReason::Venue("no".to_string())),
         &mut pf,
     );
+    oms.on_backoff_over(&spy());
     oms.on_exec(&fill(&limit("1", "97"), "1"), &mut pf);
 
     let exec: Vec<(String, String, String)> = read_log(&dir, "test.exec.")
@@ -162,6 +164,8 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
         ("INFO", "cancelled"),
         ("INFO", "send desired order"),
         ("WARN", "reject"),
+        ("WARN", "no new order for 1s"),
+        ("INFO", "orders may go out again"),
         ("INFO", "fill"),
         ("WARN", "fill for unknown order"),
     ]

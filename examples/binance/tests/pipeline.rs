@@ -39,7 +39,7 @@ use mdata::{Ohlcv, Tagged};
 use oms::desired::Desired;
 use oms::manager::Oms;
 use oms::portfolio::Portfolio;
-use oms::protocol::{ExecEvent, RejectReason, Request, RequestSink};
+use oms::protocol::{ExecEvent, RejectReason, Request, RequestSink, Timer};
 use oms::rms::NaiveRms;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -134,7 +134,7 @@ fn a_round_trip() {
     );
 }
 
-/// Binance turns an order down; the OMS makes a new one at once.
+/// Binance turns an order down; the OMS makes a new one once the wait after it, 1 s, is over.
 #[test]
 fn an_order_binance_refuses() {
     let posts = AtomicUsize::new(0);
@@ -165,12 +165,14 @@ fn an_order_binance_refuses() {
             "23:37:12.000  candle, held 0, want 0.0001",
             "23:37:12.000  send Market Buy 0.0001",
             "23:37:12.000  WARN reject",
+            "23:37:12.000  WARN no new order for 1s",
             r#"23:37:12.000  reject: Bad request: Account has insufficient balance for requested action.: {"code":-2010,"msg":"Account has insufficient balance for requested action."}"#,
-            "23:37:12.000  send Market Buy 0.0001",
-            "23:37:14.141  ack",
-            "23:37:14.141  fill Buy 0.0001 @ 59719.71, held 0.0001",
-            "23:37:14.141  DEBUG free BNB: 0.01997694",
-            "23:37:15.000  candle, held 0.0001, want 0.0001",
+            "23:37:12.000  StartTimer(Backoff, 1s)",
+            "(wall clock)  send Market Buy 0.0001",
+            "(wall clock)  ack",
+            "(wall clock)  fill Buy 0.0001 @ 59719.71, held 0.0001",
+            "(wall clock)  DEBUG free BNB: 0.01997694",
+            "(wall clock)  candle, held 0.0001, want 0.0001",
         ]
     );
 }
@@ -740,6 +742,9 @@ impl RequestSink for Recorder {
                 order.side(),
                 order.quantity().qty()
             ),
+            Request::StartTimer(Timer::Backoff(_), wait) => {
+                format!("StartTimer(Backoff, {wait:?})")
+            }
             other => format!("{other:?}"),
         };
         tracing::info!(target: TRACE, "{what}");

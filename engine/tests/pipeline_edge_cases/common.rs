@@ -22,7 +22,7 @@ use oms::{
     manager::Oms,
     order::{New, Order, OrderBuilder, OrderType},
     portfolio::Portfolio,
-    protocol::{ExecEvent, Request, RequestSink},
+    protocol::{ExecEvent, Request, RequestSink, Timer},
     rms::Rms,
 };
 use tracing::{
@@ -177,6 +177,9 @@ impl<Q: EventSource> RequestSink for Recorder<Q> {
                 order.quantity().qty()
             ),
             Request::CancelOrder(..) => "send cancel".to_string(),
+            Request::StartTimer(Timer::Backoff(_), wait) => {
+                format!("StartTimer(Backoff, {wait:?})")
+            }
             other => format!("{other:?}"),
         };
         tracing::info!(target: TRACE, "{what}");
@@ -324,6 +327,7 @@ pub fn event_line(event: &Event<Record>, pf: &Portfolio) -> String {
         ),
         Kind::Exec(ExecEvent::CancelResponse(_, true)) => "cancelled".to_string(),
         Kind::Exec(ExecEvent::CancelResponse(_, false)) => "cancel refused".to_string(),
+        Kind::Exec(ExecEvent::Reject(..)) => "reject".to_string(),
         other => format!("{other:?}"),
     }
 }
