@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use engine::event::{Event, Kind};
-use engine::strategy::Traded;
+use engine::strategy::{Timers, Traded};
 use foldhash::{HashMap, HashMapExt};
 use instrid::instruments::Instrument;
 use oms::desired::Desired;
@@ -39,7 +39,7 @@ impl Cycle {
 }
 
 impl<R> Traded<R> for Cycle {
-    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio, _timers: &mut Timers) {
         let Kind::MarketData(_) = event.kind() else {
             return;
         };

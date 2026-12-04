@@ -6,7 +6,7 @@ use std::{
 use engine::{
     event::{Event, EventSource, Kind},
     event_loop::run,
-    strategy::Traded,
+    strategy::{Timers, Traded},
     telemetry::SimClock,
 };
 use foldhash::HashMap;
@@ -85,7 +85,7 @@ where
 
 /// Runs `strategy` over `queue` and returns what was logged for the trace, the OMS and the
 /// final portfolio.
-fn run_traced<Q, S, R>(queue: Q, strategy: &mut S, rms: &R) -> (Vec<String>, Oms, Portfolio)
+pub fn run_traced<Q, S, R>(queue: Q, strategy: &mut S, rms: &R) -> (Vec<String>, Oms, Portfolio)
 where
     Q: EventSource<Record = Record>,
     S: Traded<Record>,
@@ -203,7 +203,7 @@ struct Scripted {
 }
 
 impl Traded<Record> for Scripted {
-    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio, _timers: &mut Timers) {
         let what = match event.kind() {
             Kind::MarketData(candle) => {
                 let lots = self.wanted_lots[self.candles_seen];
@@ -256,7 +256,7 @@ impl ScriptedResting {
 }
 
 impl Traded<Record> for ScriptedResting {
-    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio, _timers: &mut Timers) {
         let what = match event.kind() {
             Kind::MarketData(candle) => {
                 let step = self.steps[self.candles_seen];
@@ -312,7 +312,7 @@ impl Traded<Record> for ScriptedResting {
 }
 
 /// The trace line for an event other than a candle.
-fn event_line(event: &Event<Record>, pf: &Portfolio) -> String {
+pub fn event_line(event: &Event<Record>, pf: &Portfolio) -> String {
     match event.kind() {
         Kind::Exec(ExecEvent::Ack(_)) => "ack".to_string(),
         Kind::Exec(ExecEvent::Fill(fill)) => format!(

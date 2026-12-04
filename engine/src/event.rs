@@ -1,6 +1,6 @@
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-use oms::protocol::{ExecEvent, RequestSink};
+use oms::protocol::{ExecEvent, RequestSink, Timer};
 
 #[derive(Debug)]
 pub struct Event<R> {
@@ -102,7 +102,8 @@ pub enum Kind<R> {
     /// An executor's report about an order.
     Exec(ExecEvent),
     FeedError(Box<dyn std::error::Error + Send>),
-    // Timer(TimerKind),
+    /// A timer that came due. Its owner decides whether it still matters.
+    Timer(Timer),
     // Operator(Command),
 }
 

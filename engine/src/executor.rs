@@ -13,5 +13,6 @@ pub trait Executor {
         event: &Event<M>,
         scheduler: &mut Scheduler<'_, M>,
     );
+    /// Never a [`Request::StartTimer`]: the queue keeps timers.
     fn on_request<M>(&mut self, timestamp: i64, request: Request, scheduler: &mut Scheduler<'_, M>);
 }

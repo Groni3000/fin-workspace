@@ -1,10 +1,15 @@
 //! The event loop: one function that drives a strategy through a queue.
 
-use oms::{manager::Oms, portfolio::Portfolio, rms::Rms};
+use oms::{
+    manager::Oms,
+    portfolio::Portfolio,
+    protocol::{Request, Timer},
+    rms::Rms,
+};
 
 use crate::{
     event::{EventSource, Kind},
-    strategy::Traded,
+    strategy::{Timers, Traded},
     telemetry::SimClock,
 };
 
@@ -12,7 +17,8 @@ use crate::{
 ///
 /// 1. `clock` is set to the event's time, so log lines carry it.
 /// 2. An executor's event goes to the OMS first, so `pf` already holds a fill when...
-/// 3. ...the strategy sees the event and updates what it wants.
+/// 3. ...the strategy sees the event and updates what it wants. The timers it asks for go to
+///    `queue`.
 /// 4. The OMS closes the gap between what the strategy wants and what's held or working,
 ///    sending its requests to `queue`.
 ///
@@ -38,15 +44,19 @@ where
     S: Traded<Q::Record>,
     R: Rms,
 {
+    let mut timers = Timers::default();
     while let Some(event) = queue.next_event() {
         clock.set(event.ts());
 
         match event.kind() {
             Kind::Exec(exec) => oms.on_exec(exec, &mut pf),
             Kind::FeedError(err) => tracing::warn!(error = %err, "feed error"),
-            Kind::MarketData(_) => {}
+            Kind::MarketData(_) | Kind::Timer(_) => {}
         }
-        strategy.on_event(&event, &pf);
+        strategy.on_event(&event, &pf, &mut timers);
+        for (key, after) in timers.drain() {
+            queue.submit(Request::StartTimer(Timer::Strategy(key), after));
+        }
 
         oms.reconcile(strategy.desired(), &pf, rms, queue);
     }

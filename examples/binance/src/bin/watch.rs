@@ -17,7 +17,7 @@ use binance_example::rms::Observed;
 use binance_example::user_feed;
 use engine::event::{Event, Kind};
 use engine::event_loop::run;
-use engine::strategy::Traded;
+use engine::strategy::{Timers, Traded};
 use engine::telemetry::{self, SimClock};
 use foldhash::HashMap;
 use instrid::instruments::Instrument;
@@ -91,7 +91,7 @@ struct Watcher {
 }
 
 impl Traded<Tagged<Ohlcv>> for Watcher {
-    fn on_event(&mut self, event: &Event<Tagged<Ohlcv>>, _pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Tagged<Ohlcv>>, _pf: &Portfolio, _timers: &mut Timers) {
         let at = Timestamp::from_nanosecond(event.ts().into())
             .expect("i64 nanoseconds are in range")
             .strftime("%H:%M:%S");
@@ -107,6 +107,7 @@ impl Traded<Tagged<Ohlcv>> for Watcher {
             ),
             Kind::FeedError(e) => println!("{at}  feed error: {e}  ({after})"),
             Kind::Exec(e) => println!("{at}  {e:?}  ({after})"),
+            Kind::Timer(t) => println!("{at}  timer {t:?}  ({after})"),
         }
     }
 

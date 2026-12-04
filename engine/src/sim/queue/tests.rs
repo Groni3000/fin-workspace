@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use instrid::{
     asset::{Asset, AssetClass},
@@ -10,7 +10,7 @@ use mdata::{Candle, HasInstrument, Ohlcv, Tagged};
 use oms::{
     OrderId,
     order::{New, Order, OrderBuilder},
-    protocol::{ExecEvent, Request, RequestSink},
+    protocol::{ExecEvent, Request, RequestSink, Timer},
 };
 use tradeprim::{Side, currency::Currency, price::Price, quantity::Quantity, volume::Volume};
 
@@ -89,6 +89,7 @@ fn label<R>(event: &Event<R>) -> &'static str {
         Kind::Exec(ExecEvent::Reject(_, _)) => "reject",
         Kind::Exec(ExecEvent::CancelResponse(_, _)) => "cancel response",
         Kind::Exec(ExecEvent::Expired(_, _)) => "expired",
+        Kind::Timer(_) => "timer",
     }
 }
 
@@ -282,4 +283,78 @@ fn submit_uses_the_current_time() {
 fn market_data_going_back_in_time_panics() {
     let mut q = queue(vec![bar(20), bar(10)], 0);
     drain(&mut q);
+}
+
+/// Starts the strategy's timer `key`, due `after` nanos from now.
+fn start(q: &mut SimQueue<Stream, MockExec>, key: u32, after: u64) {
+    q.submit(Request::StartTimer(
+        Timer::Strategy(key),
+        Duration::from_nanos(after),
+    ));
+}
+
+/// Drains the queue, returning the time and key of every timer.
+fn timers(q: &mut SimQueue<Stream, MockExec>) -> Vec<(i64, u32)> {
+    std::iter::from_fn(|| q.next_event())
+        .filter_map(|e| match e.kind() {
+            Kind::Timer(Timer::Strategy(key)) => Some((e.ts(), *key)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_timer_comes_due_after_its_duration() {
+    let mut q = queue(vec![bar(10), bar(30)], 0);
+    q.next_event().unwrap(); // md @ 10
+    start(&mut q, 1, 5);
+
+    assert_eq!(drain(&mut q), vec![(15, "timer"), (30, "md")]);
+    assert_eq!(
+        q.exec.seen,
+        vec![(10, "md"), (15, "timer"), (30, "md")],
+        "the executor is shown it too"
+    );
+}
+
+#[test]
+fn on_a_tie_a_timer_goes_after_the_executors_event_and_before_market_data() {
+    let mut q = queue(vec![bar(10), bar(20)], 10);
+    q.next_event().unwrap(); // md @ 10
+    start(&mut q, 1, 10); // @ 20
+    q.submit(Request::SendOrder(order())); // ack @ 20
+
+    assert_eq!(drain(&mut q), vec![(20, "ack"), (20, "timer"), (20, "md")]);
+}
+
+#[test]
+fn starting_a_pending_timer_again_replaces_it() {
+    let mut q = queue(vec![bar(10), bar(100)], 0);
+    q.next_event().unwrap(); // md @ 10
+    start(&mut q, 1, 5);
+    start(&mut q, 1, 15);
+
+    assert_eq!(timers(&mut q), vec![(25, 1)]);
+}
+
+#[test]
+fn timers_due_at_the_same_time_go_out_in_the_order_they_were_started() {
+    let mut q = queue(vec![bar(10), bar(100)], 0);
+    q.next_event().unwrap(); // md @ 10
+    start(&mut q, 2, 5);
+    start(&mut q, 1, 5);
+    start(&mut q, 3, 5);
+
+    assert_eq!(timers(&mut q), vec![(15, 2), (15, 1), (15, 3)]);
+}
+
+/// A strategy that starts a timer on every timer would never end otherwise.
+#[test]
+fn no_timer_comes_due_after_the_market_data_ends() {
+    let mut q = queue(vec![bar(10)], 100);
+    q.next_event().unwrap(); // md @ 10, the last
+    start(&mut q, 1, 5);
+    q.submit(Request::SendOrder(order())); // ack @ 110
+
+    assert_eq!(drain(&mut q), vec![(110, "ack")]);
 }

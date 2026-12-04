@@ -1,16 +1,17 @@
 use std::{cmp::Reverse, collections::BinaryHeap, error::Error, iter::Peekable};
 
 use mdata::{Candle, HasInstrument, HasTimestamp, MarketData};
-use oms::protocol::{Request, RequestSink};
+use oms::protocol::{Request, RequestSink, Timer};
 
 use crate::{
     event::{Event, EventSource, Kind, Scheduled, Scheduler},
     executor::Executor,
     merge::{NextRecord, scheduled_first},
+    timers::Pending,
 };
 
 /// Backtest event queue: one market-data stream merged with what a simulated
-/// executor schedules (acks, fills, rejects, ...).
+/// executor schedules (acks, fills, rejects, ...) and the timers that come due.
 ///
 /// Works over any [`MarketData`] stream whose records are [`Candle`] +
 /// [`HasInstrument`], which is what the simulated executors fill against.
@@ -20,6 +21,10 @@ use crate::{
 /// - on a tie, the scheduled event goes before the market data, so an ack or fill
 ///   reaches the strategy before the candle that comes at the same time;
 /// - scheduled events with the same timestamp go out in the order they were scheduled;
+/// - a timer is scheduled too, due its duration after the time it was started at; on a tie it
+///   goes after the executor's events;
+/// - no timer comes due after the market data has ended: a strategy that starts a timer on
+///   every timer would never end otherwise;
 /// - a feed error goes out at the current time, without moving the clock;
 /// - an event without a time of its own, before the first one with a time, is stamped 0
 ///   (1970-01-01);
@@ -31,6 +36,7 @@ pub struct SimQueue<MD: MarketData, E> {
     seq: u64,
     md: Peekable<MD>,
     heap: BinaryHeap<Reverse<Scheduled<MD::Record>>>,
+    timers: Pending,
     exec: E,
 }
 
@@ -42,6 +48,7 @@ impl<MD: MarketData, E> SimQueue<MD, E> {
             seq: 0,
             md: md.peekable(),
             heap: BinaryHeap::new(),
+            timers: Pending::default(),
             exec,
         }
     }
@@ -84,14 +91,27 @@ where
             Some(Err(_)) => NextRecord::At(self.now),
             None => NextRecord::End,
         };
+        if next_record == NextRecord::End {
+            self.timers.clear();
+        }
         let heap_ts = self.heap.peek().map(|next| next.0.event().ts());
+        let timer_ts = self.timers.next_due();
+        let timer_first = timer_ts.is_some_and(|timer| heap_ts.is_none_or(|heap| timer < heap));
+        let scheduled = if timer_first { timer_ts } else { heap_ts };
 
-        if heap_ts.is_none() && next_record == NextRecord::End {
+        if scheduled.is_none() && next_record == NextRecord::End {
             return None;
         }
 
         // event extraction
-        let event = if scheduled_first(heap_ts, next_record) {
+        let event = if scheduled_first(scheduled, next_record) && timer_first {
+            let (at, timer) = self
+                .timers
+                .pop_due(scheduled.expect("a timer"))
+                .expect("due");
+            self.now = at;
+            Event::new(at, Kind::Timer(timer))
+        } else if scheduled_first(scheduled, next_record) {
             let event = self.heap.pop().expect("just peeked").0.as_event();
             assert!(
                 event.ts() >= self.now,
@@ -127,11 +147,22 @@ where
     }
 }
 
-/// A request reaches the executor at the current time.
+/// A request reaches the executor at the current time; a timer stays here.
 impl<MD: MarketData, E: Executor> RequestSink for SimQueue<MD, E> {
     fn submit(&mut self, req: Request) {
+        if let Request::StartTimer(timer, after) = req {
+            self.start(timer, after);
+            return;
+        }
         let mut scheduler = Scheduler::new(&mut self.heap, &mut self.seq);
         self.exec.on_request(self.now, req, &mut scheduler);
+    }
+}
+
+impl<MD: MarketData, E> SimQueue<MD, E> {
+    fn start(&mut self, timer: Timer, after: std::time::Duration) {
+        let after = i64::try_from(after.as_nanos()).unwrap_or(i64::MAX);
+        self.timers.start(timer, self.now.saturating_add(after));
     }
 }
 

@@ -7,13 +7,14 @@ order protocol: `ExecEvent`, `Request`, `RejectReason`, `RequestSink`).
 
 | Module | What's in it |
 |---|---|
-| `event` | `Event`, `Kind` (market data, an executor's `ExecEvent`, or a feed error), `EventSource`, and `Scheduled`/`Scheduler` for events due in the future |
+| `event` | `Event`, `Kind` (market data, an executor's `ExecEvent`, a feed error, or a timer that came due), `EventSource`, and `Scheduled`/`Scheduler` for events due in the future |
 | `event_loop` | `run`: the one loop that drives a `Traded` strategy through a queue (clock, OMS, strategy, reconcile, per event) |
 | `executor` | the `Executor` trait: whatever fills, cancels and rejects orders, simulated or live |
 | `merge` | the one rule for merging feed records with scheduled events: `scheduled_first` and `NextRecord` |
 | `sim` | backtest-only pieces: `SimQueue`, `MarketExecutor`, `MarketStopLimitExecutor` |
-| `strategy` | the `Traded` trait: what the event loop needs of a strategy (react to each event, say what it wants to hold) |
+| `strategy` | the `Traded` trait: what the event loop needs of a strategy (react to each event, say what it wants to hold), and `Timers`, the timers it asks for |
 | `telemetry` | `SimClock`, which stamps log lines with simulated time, and `init`, which logs to two weekly-rotated files: the execution log (order lifecycle, JSON) and the diagnostics log (everything else) |
+| `timers` | `Pending`: the timers a queue keeps until they come due |
 | `utils` | helpers for strategies, such as `dt_trigger::DateTimeTrigger` |
 
 ## The idea

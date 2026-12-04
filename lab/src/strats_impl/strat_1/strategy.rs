@@ -14,7 +14,7 @@ use tradeprim::{position::Position, price::Price, quantity::Quantity};
 
 use engine::{
     event::{Event, Kind},
-    strategy::Traded,
+    strategy::{Timers, Traded},
 };
 
 use crate::strats_impl::strat_1::config::Config;
@@ -101,7 +101,7 @@ impl<E: EndOfTrading, R> Traded<R> for Strategy<E>
 where
     R: HasTimestamp + HasInstrument + Candle + HasVolume,
 {
-    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio, _timers: &mut Timers) {
         Strategy::on_event(self, event, pf);
     }
 
@@ -171,6 +171,9 @@ impl<E: EndOfTrading> Strategy<E> {
             },
             Kind::FeedError(_err) => {
                 // This strategy does not require specific actions of FeedError.
+            }
+            Kind::Timer(_) => {
+                // This strategy starts no timers.
             }
         }
     }

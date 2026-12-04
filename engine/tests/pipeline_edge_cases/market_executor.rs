@@ -14,6 +14,7 @@ use tradeprim::{price::Price, volume::Volume};
 use crate::common::{Record, run_scripted, spy};
 
 mod change_of_mind;
+mod exit_after;
 mod last_candle;
 mod long_to_short;
 mod rms_says_no;
@@ -41,6 +42,14 @@ pub fn run_script_with<R: Rms>(
     wanted_lots: &[i64],
     rms: &R,
 ) -> (Vec<String>, Oms, Portfolio) {
+    run_scripted(queue(opens), wanted_lots, rms)
+}
+
+/// One candle a minute from minute 1, opening at `opens`, over `MarketExecutor` with
+/// `LATENCY`.
+pub fn queue(
+    opens: &[&str],
+) -> SimQueue<std::vec::IntoIter<Result<Record, std::io::Error>>, MarketExecutor> {
     let md: Vec<Result<Record, std::io::Error>> = opens
         .iter()
         .zip(1..)
@@ -54,5 +63,5 @@ pub fn run_script_with<R: Rms>(
         })
         .collect();
     let exec = MarketExecutor::new(LATENCY, LATENCY, LATENCY, LATENCY);
-    run_scripted(SimQueue::new(md.into_iter(), exec), wanted_lots, rms)
+    SimQueue::new(md.into_iter(), exec)
 }

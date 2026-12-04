@@ -31,7 +31,7 @@ use common::rest::{Answer, HttpRequest, Rest};
 use common::{CANDLE, Command, Connection, SOON, Server, Temp, USER_DATA_SUBSCRIBE};
 use engine::event::{Event, EventSource, Kind};
 use engine::event_loop::run;
-use engine::strategy::Traded;
+use engine::strategy::{Timers, Traded};
 use engine::telemetry::SimClock;
 use foldhash::HashMap;
 use instrid::instruments::Instrument;
@@ -792,7 +792,7 @@ struct Scripted {
 }
 
 impl Traded<Record> for Scripted {
-    fn on_event(&mut self, event: &Event<Record>, _pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Record>, _pf: &Portfolio, _timers: &mut Timers) {
         let Kind::MarketData(_) = event.kind() else {
             return;
         };
@@ -814,8 +814,8 @@ struct Logged<S> {
 }
 
 impl<S: Traded<Record>> Traded<Record> for Logged<S> {
-    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio) {
-        self.inner.on_event(event, pf);
+    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio, timers: &mut Timers) {
+        self.inner.on_event(event, pf, timers);
         let held = pf.position(&btc());
         let what = match event.kind() {
             Kind::MarketData(_) => {

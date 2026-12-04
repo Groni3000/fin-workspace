@@ -163,6 +163,7 @@ impl Executor {
                 return;
             }
             Request::Snapshot => return,
+            Request::StartTimer(..) => unreachable!("the queue keeps timers"),
         };
         let id = order.order_id();
         let reject = |reason| (now, ExecEvent::Reject(id, reason));

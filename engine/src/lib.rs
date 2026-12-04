@@ -7,4 +7,5 @@ pub mod merge;
 pub mod sim;
 pub mod strategy;
 pub mod telemetry;
+pub mod timers;
 pub mod utils;

@@ -252,6 +252,9 @@ impl EventSource for LiveQueue {
 /// [`LiveQueue::next_event`].
 impl RequestSink for LiveQueue {
     fn submit(&mut self, req: Request) {
+        if let Request::StartTimer(timer, _) = req {
+            unimplemented!("timers in a live run: {timer:?}");
+        }
         let mut out = Out::default();
         self.executor.submit(self.now, req, &mut out);
         let answers = std::mem::take(&mut out.events);

@@ -291,7 +291,7 @@ impl Executor for MarketStopLimitExecutor {
                 ExecEvent::CancelResponse(order_id, ok) => self.on_cancel(order_id, ok),
                 ExecEvent::Expired(_instrument, order_id) => self.on_expire(order_id),
             },
-            Kind::FeedError(_) => {}
+            Kind::FeedError(_) | Kind::Timer(_) => {}
         }
     }
     fn on_request<M>(
@@ -306,6 +306,7 @@ impl Executor for MarketStopLimitExecutor {
                 self.cancel(instrument, order_id, timestamp, scheduler)
             }
             Request::Snapshot => {}
+            Request::StartTimer(..) => unreachable!("the queue keeps timers"),
         }
     }
 }

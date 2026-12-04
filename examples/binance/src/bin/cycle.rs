@@ -26,7 +26,7 @@ use binance_example::strategies::cycle::{Config, Cycle};
 use binance_example::{feed, user_feed};
 use engine::event::{Event, EventSource, Kind};
 use engine::event_loop::run;
-use engine::strategy::Traded;
+use engine::strategy::{Timers, Traded};
 use engine::telemetry::{self, SimClock};
 use foldhash::HashMap;
 use instrid::instruments::Instrument;
@@ -198,8 +198,8 @@ struct Printed<S> {
 }
 
 impl<S: Traded<Record>> Traded<Record> for Printed<S> {
-    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio) {
-        self.inner.on_event(event, pf);
+    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio, timers: &mut Timers) {
+        self.inner.on_event(event, pf, timers);
         let held = pf.position(&self.instrument);
         let what = match event.kind() {
             Kind::MarketData(candle) => {
@@ -220,6 +220,7 @@ impl<S: Traded<Record>> Traded<Record> for Printed<S> {
             Kind::Exec(ExecEvent::Reject(_, RejectReason::Venue(why))) => format!("reject: {why}"),
             Kind::Exec(other) => format!("{other:?}"),
             Kind::FeedError(error) => format!("feed error: {error}"),
+            Kind::Timer(timer) => format!("timer {timer:?}"),
         };
         let at = Timestamp::from_nanosecond(event.ts().into())
             .expect("i64 nanoseconds are in range")

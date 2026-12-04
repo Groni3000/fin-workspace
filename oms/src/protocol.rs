@@ -2,6 +2,8 @@
 //! [`Request`]s going out, [`ExecEvent`]s coming back. No market data here, so
 //! nothing in it is generic over a record type.
 
+use std::time::Duration;
+
 use instrid::instruments::Instrument;
 
 use crate::{
@@ -48,10 +50,18 @@ pub enum RejectReason {
 pub enum Request {
     SendOrder(Order<New>),
     CancelOrder(Instrument, OrderId),
-    /// (Timer, fire at ts)
-    // StartTimer(TimerKind, i64),
-    // CancelTimer(TimerKind),
+    /// Comes due `after` from now. Starting a timer that is already pending replaces it.
+    StartTimer(Timer, Duration),
     Snapshot,
+}
+
+/// Whose timer it is, and which one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Timer {
+    /// The strategy's own; it numbers them itself.
+    Strategy(u32),
+    /// The OMS's: no new order for this instrument until it comes due.
+    Backoff(Instrument),
 }
 
 /// Anything that accepts [`Request`]s: an event queue, or a mock that only

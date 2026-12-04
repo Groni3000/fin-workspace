@@ -9,7 +9,7 @@ use engine::{
     event::{Event, Kind},
     event_loop::run,
     sim::{MarketExecutor, SimQueue},
-    strategy::Traded,
+    strategy::{Timers, Traded},
     telemetry::{self, SimClock},
 };
 use foldhash::HashMap;
@@ -145,7 +145,7 @@ impl StopOut {
 }
 
 impl Traded<Tagged<Ohlcv>> for StopOut {
-    fn on_event(&mut self, event: &Event<Tagged<Ohlcv>>, _pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Tagged<Ohlcv>>, _pf: &Portfolio, _timers: &mut Timers) {
         let what = match event.kind() {
             Kind::MarketData(candle) => {
                 let mut what = format!(
