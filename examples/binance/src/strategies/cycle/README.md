@@ -9,13 +9,13 @@ It exists to show two things:
 ## What it does
 
 ```
-buy QTY → 5 candles pass → sell QTY → 5 candles pass
+buy QTY → 5 s pass → sell QTY → 5 s pass
 ```
 
 That's one cycle. It repeats `cycles` times (3 by default), then the run ends.
 
-- `QTY` is `quantity`; 5 is `candles`, which the bin sets to 5.
-- Only candles with trades count.
+- `QTY` is `quantity`; 5 s is `phase`, which the bin sets to 5 s. Each phase ends on a timer.
+- The first phase begins with the first event: in the bin, the first candle with trades.
 - All orders are market orders, so you see each one sent, acked and filled.
 
 ## Layout
@@ -55,8 +55,8 @@ cargo run -p binance-example --bin cycle -- testnet BTCUSDT 0.0001
 cargo run -p binance-example --bin cycle -- demo BTCUSDT 0.0001 2
 ```
 
-Arguments: profile, symbol, quantity, and cycles (3 if left out). In the bin, a phase is 5 candles
-with trades. Ctrl-C stops it wherever it is, and whatever it holds then stays held.
+Arguments: profile, symbol, quantity, and cycles (3 if left out). In the bin, a phase is 5 s.
+Ctrl-C stops it wherever it is, and whatever it holds then stays held.
 
 ## Stopping and starting again
 
@@ -65,11 +65,13 @@ Every order and fill goes into a journal, `examples/binance/journal/<profile>-cy
 Binance, and the run starts holding what the journal says. Only one run per profile at a time:
 a second one is refused.
 
-What the strategy itself counted is not kept: a restart begins at the first candle of the first
-cycle again. Started holding, it holds for 5 candles and sells; started flat, it buys at once.
+What the strategy itself counted is not kept: a restart begins with the first phase of the first
+cycle again. Started holding, it holds for 5 s and sells; started flat, it buys at once.
 Then it runs all its cycles.
 
 ## Tests
 
 `the_cycle_strategy` in `examples/binance/tests/pipeline.rs` runs the real strategy through the
-whole pipeline on a recording from Binance's demo environment, and pins every line of the trace.
+whole pipeline on a recording from Binance's demo environment, with phases of half a second, and
+pins every line of the trace. A time from the wall clock, as a timer's, differs on every run, so
+it shows as `(wall clock)`.

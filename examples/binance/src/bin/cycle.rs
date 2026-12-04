@@ -1,8 +1,8 @@
 //! Runs the [`cycle`](binance_example::strategies::cycle) strategy on live data: wants `quantity`
-//! for 5 candles, then nothing for 5, `cycles` times (default 3), and stops once flat after the
+//! for 5 s, then nothing for 5 s, `cycles` times (default 3), and stops once flat after the
 //! last: `cargo run -p binance-example --bin cycle -- <profile> <symbol> <quantity> [cycles]`.
 //!
-//! Candles without trades don't count. Before it starts, it settles what the last run on this
+//! The first 5 s begin with the first candle with trades. Before it starts, it settles what the last run on this
 //! profile left in its journal (`examples/binance/journal/<profile>-cycle.json`) and starts
 //! holding what that says, takes the symbol's filters from Binance, and checks the fees: where
 //! they're charged they must be paid in BNB, with at least [`rms::BNB_MIN`] free. Prints every
@@ -10,10 +10,10 @@
 //! stops it wherever it is: what it holds then stays held, and the next start holds it too.
 
 use std::cell::Cell;
-use std::num::NonZeroU32;
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::Duration;
 
 use binance_example::executor::RESOLVE_AT;
 use binance_example::instruments::{self, Listed};
@@ -46,7 +46,7 @@ const PROFILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/profiles.toml");
 const LOGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/logs");
 const JOURNALS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/journal");
 
-const CANDLES: NonZeroU32 = NonZeroU32::new(5).unwrap();
+const PHASE: Duration = Duration::from_secs(5);
 
 type Record = Tagged<Ohlcv>;
 
@@ -92,7 +92,7 @@ fn start() -> Result<(), BoxError> {
         instrument,
         quantity,
         cycles,
-        candles: CANDLES,
+        phase: PHASE,
     });
     let mut queue = Until {
         inner: live,
@@ -201,13 +201,13 @@ impl<S: Traded<Record>> Traded<Record> for Printed<S> {
     fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio, timers: &mut Timers) {
         self.inner.on_event(event, pf, timers);
         let held = pf.position(&self.instrument);
+        let want = self
+            .inner
+            .desired()
+            .get(&self.instrument)
+            .map_or(Position::Flat, |d| *d.dp());
         let what = match event.kind() {
             Kind::MarketData(candle) => {
-                let want = self
-                    .inner
-                    .desired()
-                    .get(&self.instrument)
-                    .map_or(Position::Flat, |d| *d.dp());
                 format!("candle {}, held {held}, want {want}", candle.close())
             }
             Kind::Exec(ExecEvent::Ack(_)) => "ack".to_string(),
@@ -220,7 +220,7 @@ impl<S: Traded<Record>> Traded<Record> for Printed<S> {
             Kind::Exec(ExecEvent::Reject(_, RejectReason::Venue(why))) => format!("reject: {why}"),
             Kind::Exec(other) => format!("{other:?}"),
             Kind::FeedError(error) => format!("feed error: {error}"),
-            Kind::Timer(timer) => format!("timer {timer:?}"),
+            Kind::Timer(timer) => format!("timer {timer:?}, held {held}, want {want}"),
         };
         let at = Timestamp::from_nanosecond(event.ts().into())
             .expect("i64 nanoseconds are in range")

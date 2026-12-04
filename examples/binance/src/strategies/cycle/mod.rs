@@ -1,5 +1,5 @@
-//! Holds a quantity for some candles, then nothing for as many, a few times over: a strategy
-//! that only trades, to see the whole order life cycle on a venue.
+//! Holds a quantity for a while, then nothing for as long, a few times over: a strategy that
+//! only trades, to see the whole order life cycle on a venue.
 
 mod config;
 mod state;

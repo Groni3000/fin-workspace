@@ -10,7 +10,6 @@ mod common;
 
 use std::cell::Cell;
 use std::fmt::Debug;
-use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -362,14 +361,15 @@ fn what_binance_rms_lets_through() {
     );
 }
 
-/// `Cycle` holds for 2 candles, then is flat for 2, once; it ends the run on the candle after.
+/// `Cycle` holds for half a second from the first candle, then is flat for as long, once; it
+/// ends the run on the timer that ends the last phase.
 #[test]
 fn the_cycle_strategy() {
     let config = Config {
         instrument: btc(),
         quantity: Quantity::from_str_unchecked("0.0001").non_zero().unwrap(),
         cycles: 1,
-        candles: NonZeroU32::new(2).unwrap(),
+        phase: Duration::from_millis(500),
     };
     let cycle = move || {
         let cycle = Cycle::new(config);
@@ -381,39 +381,34 @@ fn the_cycle_strategy() {
         let id = binance.order().await;
         binance.stream(replay(BNB_RUN, 3..=5, &id));
         binance.until("free BNB: 0.01997694").await;
-        binance.candle(1_796_081_834_000);
 
-        binance.candle(1_796_081_835_000);
         let id = binance.order().await;
         binance.stream(replay(BNB_RUN, 6..=8, &id));
         binance.until("free BNB: 0.01996888").await;
-        binance.candle(1_796_081_836_000);
-
-        binance.candle(1_796_081_837_000);
     });
     assert_eq!(
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
             "23:37:13.000  candle, held 0, want 0.0001",
+            "23:37:13.000  StartTimer(Strategy(0), 500ms)",
             "23:37:13.000  send Market Buy 0.0001",
             "23:37:14.141  ack",
             "23:37:14.141  fill Buy 0.0001 @ 59719.71, held 0.0001",
             "23:37:14.141  DEBUG free BNB: 0.01997694",
-            "23:37:14.141  candle, held 0.0001, want 0.0001",
-            "23:37:15.000  candle, held 0.0001, want 0",
-            "23:37:15.000  send Market Sell 0.0001",
-            "23:37:15.072  ack",
-            "23:37:15.072  fill Sell 0.0001 @ 59719.7, held 0",
-            "23:37:15.072  DEBUG free BNB: 0.01996888",
-            "23:37:16.000  candle, held 0, want 0",
-            "23:37:17.000  candle, held 0, want 0",
+            "(wall clock)  timer Strategy(0), held 0.0001, want 0",
+            "(wall clock)  StartTimer(Strategy(0), 500ms)",
+            "(wall clock)  send Market Sell 0.0001",
+            "(wall clock)  ack",
+            "(wall clock)  fill Sell 0.0001 @ 59719.7, held 0",
+            "(wall clock)  DEBUG free BNB: 0.01996888",
+            "(wall clock)  timer Strategy(0), held 0, want 0",
         ]
     );
 }
 
 /// Restarted while holding: the journal says so, so nothing is bought again, and the hold ends
-/// on time. Then the journal holds nothing.
+/// on its timer. Then the journal holds nothing.
 #[test]
 fn the_cycle_strategy_restarted_while_holding() {
     let temp = Temp::new("restarted");
@@ -428,7 +423,7 @@ fn the_cycle_strategy_restarted_while_holding() {
         instrument: btc(),
         quantity: Quantity::from_str_unchecked("0.0001").non_zero().unwrap(),
         cycles: 1,
-        candles: NonZeroU32::new(2).unwrap(),
+        phase: Duration::from_millis(500),
     };
     let cycle = move || {
         let cycle = Cycle::new(config);
@@ -438,29 +433,23 @@ fn the_cycle_strategy_restarted_while_holding() {
     let journal = Journal::open(&path).unwrap();
     let trace = run_pipeline(cycle, Some(BNB_FREE), Some(journal), ack, async |binance| {
         binance.candle(1_796_081_833_000);
-        binance.candle(1_796_081_834_000);
-
-        binance.candle(1_796_081_835_000);
         let id = binance.order().await;
         binance.stream(replay(BNB_RUN, 6..=8, &id));
         binance.until("free BNB: 0.01996888").await;
-        binance.candle(1_796_081_836_000);
-
-        binance.candle(1_796_081_837_000);
     });
     assert_eq!(
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
             "23:37:13.000  candle, held 0.0001, want 0.0001",
-            "23:37:14.000  candle, held 0.0001, want 0.0001",
-            "23:37:15.000  candle, held 0.0001, want 0",
-            "23:37:15.000  send Market Sell 0.0001",
-            "23:37:15.072  ack",
-            "23:37:15.072  fill Sell 0.0001 @ 59719.7, held 0",
-            "23:37:15.072  DEBUG free BNB: 0.01996888",
-            "23:37:16.000  candle, held 0, want 0",
-            "23:37:17.000  candle, held 0, want 0",
+            "23:37:13.000  StartTimer(Strategy(0), 500ms)",
+            "(wall clock)  timer Strategy(0), held 0.0001, want 0",
+            "(wall clock)  StartTimer(Strategy(0), 500ms)",
+            "(wall clock)  send Market Sell 0.0001",
+            "(wall clock)  ack",
+            "(wall clock)  fill Sell 0.0001 @ 59719.7, held 0",
+            "(wall clock)  DEBUG free BNB: 0.01996888",
+            "(wall clock)  timer Strategy(0), held 0, want 0",
         ]
     );
     assert_eq!(
@@ -557,6 +546,7 @@ fn traced<S: Traded<Record>>(
         trace: Arc::clone(&trace),
         lines,
         clock: clock.clone(),
+        began: i64::try_from(Timestamp::now().as_nanosecond()).unwrap(),
     };
     let subscriber = tracing_subscriber::registry().with(capture);
     tracing::subscriber::with_default(subscriber, || {
@@ -817,15 +807,13 @@ impl<S: Traded<Record>> Traded<Record> for Logged<S> {
     fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio, timers: &mut Timers) {
         self.inner.on_event(event, pf, timers);
         let held = pf.position(&btc());
+        let want = self
+            .inner
+            .desired()
+            .get(&btc())
+            .map_or(Position::Flat, |d| *d.dp());
         let what = match event.kind() {
-            Kind::MarketData(_) => {
-                let want = self
-                    .inner
-                    .desired()
-                    .get(&btc())
-                    .map_or(Position::Flat, |d| *d.dp());
-                format!("candle, held {held}, want {want}")
-            }
+            Kind::MarketData(_) => format!("candle, held {held}, want {want}"),
             Kind::Exec(ExecEvent::Ack(_)) => "ack".to_string(),
             Kind::Exec(ExecEvent::Fill(fill)) => format!(
                 "fill {:?} {} @ {}, held {held}",
@@ -836,6 +824,7 @@ impl<S: Traded<Record>> Traded<Record> for Logged<S> {
             Kind::Exec(ExecEvent::Reject(_, RejectReason::Venue(why))) => format!("reject: {why}"),
             Kind::Exec(ExecEvent::Expired(..)) => "expired".to_string(),
             Kind::FeedError(error) => format!("feed error: {error}"),
+            Kind::Timer(timer) => format!("timer {timer:?}, held {held}, want {want}"),
             other => format!("{other:?}"),
         };
         tracing::info!(target: TRACE, "{what}");
@@ -850,11 +839,14 @@ type Trace = Arc<Mutex<Vec<String>>>;
 
 /// Fills the trace at the engine's clock: every line with target `trace`, every warning and
 /// error, and whatever our own code logs (on this thread: the bridge's threads have no
-/// subscriber).
+/// subscriber). A time from the wall clock, as a timer's, differs on every run: it shows as
+/// `(wall clock)`, and so does every later one, which the clock never goes back from.
 struct Capture {
     trace: Trace,
     lines: UnboundedSender<String>,
     clock: SimClock,
+    /// The wall clock when the run began, ns: no time from a recording is this late.
+    began: i64,
 }
 
 impl<S: Subscriber> Layer<S> for Capture {
@@ -874,9 +866,15 @@ impl<S: Subscriber> Layer<S> for Capture {
         } else {
             return;
         };
-        let now = Timestamp::from_nanosecond(self.clock.get().into())
-            .expect("i64 nanoseconds are in range")
-            .strftime("%H:%M:%S%.3f");
+        let now = self.clock.get();
+        let now = if now >= self.began {
+            "(wall clock)".to_string()
+        } else {
+            Timestamp::from_nanosecond(now.into())
+                .expect("i64 nanoseconds are in range")
+                .strftime("%H:%M:%S%.3f")
+                .to_string()
+        };
         let line = format!("{now}  {line}");
         let _ = self.lines.send(line.clone());
         self.trace.lock().unwrap().push(line);

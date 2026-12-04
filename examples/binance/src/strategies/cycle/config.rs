@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::time::Duration;
 
 use instrid::instruments::Instrument;
 use tradeprim::position::NonZeroQuantity;
@@ -11,6 +11,6 @@ pub struct Config {
     pub quantity: NonZeroQuantity,
     /// How many times it holds and lets go. Done after the last.
     pub cycles: u32,
-    /// Candles per phase: this many holding, then as many flat.
-    pub candles: NonZeroU32,
+    /// How long it holds, then how long it's flat.
+    pub phase: Duration,
 }

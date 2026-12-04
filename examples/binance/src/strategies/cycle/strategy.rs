@@ -7,13 +7,14 @@ use foldhash::{HashMap, HashMapExt};
 use instrid::instruments::Instrument;
 use oms::desired::Desired;
 use oms::portfolio::Portfolio;
+use oms::protocol::Timer;
 use tradeprim::position::Position;
 
 use super::config::Config;
 use super::state::State;
 
-/// Wants [`Config::quantity`] for [`Config::candles`] candles, then nothing for as many,
-/// [`Config::cycles`] times. Done once flat after the last.
+/// Wants [`Config::quantity`] for [`Config::phase`], then nothing for as long, [`Config::cycles`]
+/// times. The first phase begins with the first event. Done once flat after the last.
 pub struct Cycle {
     config: Config,
     state: State,
@@ -38,22 +39,28 @@ impl Cycle {
     }
 }
 
+/// The timer that ends a phase.
+const PHASE_OVER: u32 = 0;
+
 impl<R> Traded<R> for Cycle {
-    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio, _timers: &mut Timers) {
-        let Kind::MarketData(_) = event.kind() else {
-            return;
-        };
+    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio, timers: &mut Timers) {
         let Config {
             instrument,
             quantity,
             cycles,
-            candles,
+            phase,
         } = self.config;
-        let per_cycle = 2 * candles.get();
-        let cycle = self.state.candles / per_cycle;
-        let holding = self.state.candles % per_cycle < candles.get();
-        self.state.candles += 1;
-        let want = if cycle < cycles && holding {
+        let begins = !self.state.started;
+        let over = matches!(event.kind(), Kind::Timer(Timer::Strategy(PHASE_OVER)));
+        self.state.started = true;
+        if over {
+            self.state.phases += 1;
+        }
+        let all_over = self.state.phases >= 2 * cycles;
+        if (begins || over) && !all_over {
+            timers.start(PHASE_OVER, phase);
+        }
+        let want = if !all_over && self.state.phases.is_multiple_of(2) {
             Position::Long(quantity)
         } else {
             Position::Flat
@@ -61,7 +68,7 @@ impl<R> Traded<R> for Cycle {
         let mut desired = Desired::new();
         desired.set_desired_position(want);
         self.desired.insert(instrument, desired);
-        if cycle >= cycles && *pf.position(&instrument) == Position::Flat {
+        if all_over && *pf.position(&instrument) == Position::Flat {
             self.done.set(true);
         }
     }
