@@ -24,7 +24,7 @@ use common::{
 use engine::event::{EventSource, Kind};
 use mdata::{HasTimestamp, HasVolume};
 use oms::order::OrderBuilder;
-use oms::protocol::{ExecEvent, RejectReason, Request, RequestSink};
+use oms::protocol::{ExecEvent, RejectReason, Request, RequestSink, Timer};
 use tokio::runtime::Runtime;
 use tradeprim::Side;
 use tradeprim::position::NonZeroQuantity;
@@ -409,4 +409,97 @@ fn rejects_answered_with_orders_dont_keep_the_subscription_waiting() {
     }
     stop.store(true, Ordering::SeqCst);
     candles.join().unwrap();
+}
+
+/// The wall clock, ns.
+fn wall() -> i64 {
+    i64::try_from(jiff::Timestamp::now().as_nanosecond()).unwrap()
+}
+
+fn start_timer(queue: &mut LiveQueue, key: u32, ms: u64) {
+    queue.submit(Request::StartTimer(
+        Timer::Strategy(key),
+        Duration::from_millis(ms),
+    ));
+}
+
+/// The next event, which must be timer `key`: when it came out, and its time.
+fn timer(queue: &mut LiveQueue, key: u32) -> (Instant, i64) {
+    let event = queue.next_event().unwrap();
+    assert!(
+        matches!(event.kind(), Kind::Timer(Timer::Strategy(k)) if *k == key),
+        "{event:?}"
+    );
+    (Instant::now(), event.ts())
+}
+
+/// Nothing comes from Binance: the queue wakes by itself, the timer's duration after it was
+/// started, and stamps it with that time.
+#[test]
+fn a_timer_comes_out_with_nothing_else_coming() {
+    let (mut queue, _binance) = started(Observed::default(), None);
+    let (started, before) = (Instant::now(), wall());
+    start_timer(&mut queue, 1, 300);
+    let after = wall();
+
+    let (out, at) = timer(&mut queue, 1);
+    let waited = out - started;
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+    // Before the market watchdog, after 1 s of silence, would wake the queue anyway.
+    assert!(waited < Duration::from_millis(800), "{waited:?}");
+    assert!(
+        (before + 300_000_000..=after + 300_000_000).contains(&at),
+        "{at}"
+    );
+}
+
+#[test]
+fn starting_a_pending_timer_again_replaces_it() {
+    let (mut queue, _binance) = started(Observed::default(), None);
+    let started = Instant::now();
+    start_timer(&mut queue, 1, 100);
+    start_timer(&mut queue, 1, 300);
+    start_timer(&mut queue, 9, 600);
+
+    let (out, _) = timer(&mut queue, 1);
+    assert!(out - started >= Duration::from_millis(300));
+    // Not again at 100 ms: the next one is the last.
+    timer(&mut queue, 9);
+}
+
+#[test]
+fn timers_come_out_in_the_order_they_come_due() {
+    let (mut queue, _binance) = started(Observed::default(), None);
+    start_timer(&mut queue, 1, 400);
+    start_timer(&mut queue, 2, 200);
+
+    let (_, first) = timer(&mut queue, 2);
+    let (_, then) = timer(&mut queue, 1);
+    assert!(then > first);
+}
+
+/// Candles that arrive while a timer is pending come out as they arrive; the timer comes out at
+/// its time, and the clock never goes back.
+#[test]
+fn candles_come_out_while_a_timer_is_pending() {
+    let (mut queue, binance) = started(Observed::default(), None);
+    let started = Instant::now();
+    start_timer(&mut queue, 1, 500);
+    binance.market.send(Command::Send(trade_at(1)));
+    binance.market.send(Command::Send(trade_at(2)));
+
+    for at in [T0 + SEC, T0 + 2 * SEC] {
+        let event = queue.next_event().unwrap();
+        assert!(matches!(event.kind(), Kind::MarketData(_)), "{event:?}");
+        assert_eq!(event.ts(), at);
+    }
+    assert!(started.elapsed() < Duration::from_millis(500));
+    let (out, at) = timer(&mut queue, 1);
+    assert!(out - started >= Duration::from_millis(500));
+
+    // A candle older than the timer comes out at the timer's time.
+    binance.market.send(Command::Send(trade_at(3)));
+    let event = queue.next_event().unwrap();
+    assert!(matches!(event.kind(), Kind::MarketData(_)), "{event:?}");
+    assert_eq!(event.ts(), at);
 }

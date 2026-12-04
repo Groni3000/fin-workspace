@@ -3,17 +3,21 @@
 //!
 //! A candle's event is stamped with the candle's own time, its open time, as a backtest
 //! stamps it, so live and backtest runs over the same candles line up. A report on an order is
-//! stamped with Binance's time for it. Candles and reports aren't ordered with each other: an
-//! event older than the last one goes out at the last one's time.
+//! stamped with Binance's time for it, a timer with the time it came due. Candles, reports and
+//! timers aren't ordered with each other: an event older than the last one goes out at the last
+//! one's time.
 
 use std::collections::VecDeque;
 use std::fmt::{self, Display};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use binance_sdk::spot::rest_api::RestApi;
 use binance_sdk::spot::websocket_api::WebsocketApiHandle;
 use binance_sdk::spot::websocket_streams::WebsocketStreamsHandle;
 use engine::event::{Event, EventSource, Kind};
+use engine::timers::Pending;
+use jiff::Timestamp;
 use mdata::ohlcv::Ohlcv;
 use mdata::{HasInstrument, HasLastPrice, HasTimestamp, HasVolume, Tagged};
 use oms::protocol::{Request, RequestSink};
@@ -85,6 +89,8 @@ impl Venue {
 ///   stream that follows our orders, the run can't go on.
 /// - What it answers a request with itself (a reject) waits behind what has already come in:
 ///   an OMS answering a reject with a new order mustn't keep the feeds waiting.
+/// - A timer comes due its duration after it was started, by the wall clock, and goes out
+///   once what has already come in is out.
 ///
 /// Dropping it stops the feeds.
 pub struct LiveQueue {
@@ -93,8 +99,10 @@ pub struct LiveQueue {
     /// The last price of each instrument and the free BNB, for the RMS.
     observed: Observed,
     ready: VecDeque<(i64, Kind<Tagged<Ohlcv>>)>,
-    /// The executor's answers to requests, out after `ready`.
+    /// The executor's answers to requests, out after `ready` and timers that are due.
     answers: VecDeque<(i64, Kind<Tagged<Ohlcv>>)>,
+    /// When they come due, by the wall clock, ns.
+    timers: Pending,
     /// The time of the last event, ns.
     now: i64,
 }
@@ -135,6 +143,7 @@ impl LiveQueue {
             observed,
             ready: VecDeque::new(),
             answers: VecDeque::new(),
+            timers: Pending::default(),
             now: 0,
         };
         queue.until_up()?;
@@ -238,22 +247,42 @@ impl EventSource for LiveQueue {
                     self.on_incoming(incoming);
                 }
             }
-            if let Some((ts, kind)) = self.ready.pop_front().or_else(|| self.answers.pop_front()) {
+            let next = self
+                .ready
+                .pop_front()
+                .or_else(|| {
+                    let (at, timer) = self.timers.pop_due(wall())?;
+                    Some((at, Kind::Timer(timer)))
+                })
+                .or_else(|| self.answers.pop_front());
+            if let Some((ts, kind)) = next {
                 self.now = self.now.max(ts);
                 return Some(Event::new(self.now, kind));
             }
-            let incoming = self.bridge.recv().ok()?;
+            let incoming = match self.timers.next_due() {
+                None => self.bridge.recv().ok()?,
+                Some(due) => {
+                    let wait = u64::try_from(due - wall()).unwrap_or(0);
+                    match self.bridge.recv_timeout(Duration::from_nanos(wait)) {
+                        Ok(incoming) => incoming,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => return None,
+                    }
+                }
+            };
             self.on_incoming(incoming);
         }
     }
 }
 
 /// Orders go to Binance at once; what becomes of them comes back through
-/// [`LiveQueue::next_event`].
+/// [`LiveQueue::next_event`]. Timers stay here.
 impl RequestSink for LiveQueue {
     fn submit(&mut self, req: Request) {
-        if let Request::StartTimer(timer, _) = req {
-            unimplemented!("timers in a live run: {timer:?}");
+        if let Request::StartTimer(timer, after) = req {
+            let after = i64::try_from(after.as_nanos()).unwrap_or(i64::MAX);
+            self.timers.start(timer, wall().saturating_add(after));
+            return;
         }
         let mut out = Out::default();
         self.executor.submit(self.now, req, &mut out);
@@ -265,6 +294,12 @@ impl RequestSink for LiveQueue {
         );
         self.take(out);
     }
+}
+
+/// The wall clock, ns.
+fn wall() -> i64 {
+    i64::try_from(Timestamp::now().as_nanosecond())
+        .expect("the wall clock within the i64-nanosecond range (years 1677..2262)")
 }
 
 /// A message from a feed that didn't parse.
