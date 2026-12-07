@@ -777,3 +777,107 @@ fn a_timer_started_while_simulating_counts_from_the_last_event() {
     );
     assert_eq!(at, T0 + SEC + 500_000_000);
 }
+
+/// Never replaces a connection within a test: silence is [`Liveness`]'s to judge.
+const STEADY: Watchdog = Watchdog {
+    silence: Duration::from_secs(5),
+    give_up: Duration::from_secs(10),
+    down_after: Duration::from_secs(10),
+    ..WATCHDOG
+};
+
+/// Every candle current; silent after 1 s, and given up `give_up_after` into the halt.
+fn silent_after_a_second(give_up_after: Duration) -> Liveness<Defaults> {
+    let limits = Limits {
+        current_within: Duration::MAX,
+        behind_after: Duration::MAX,
+        silent_after: Duration::from_secs(1),
+        give_up_after,
+    };
+    Liveness::new(Defaults, limits, jiff::Timestamp::now())
+}
+
+/// A second without a candle halts: the RMS refuses orders. The next candle ends the halt, and
+/// Binance's holdings come again before it.
+#[test]
+fn silence_halts_and_the_next_candle_ends_the_halt() {
+    let observed = Observed::default();
+    let (queue, binance) = start_watched(
+        Some(candle_at(0)),
+        observed.clone(),
+        None,
+        STEADY,
+        silent_after_a_second(Duration::from_secs(60)),
+    );
+    let mut queue = holding_nothing(queue.unwrap());
+    let lines = log_lines::with_targets(|| {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(1600));
+                binance.market.send(Command::Send(trade_at(1)));
+            });
+            assert_eq!(next_kind(&mut queue).1, "Binance holds 0");
+            assert_eq!(next_kind(&mut queue).1, "candle");
+        });
+    });
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("halt")).collect();
+    assert_eq!(
+        ours,
+        [
+            "ERROR binance_example::live: halted: no sign of life from market data, orders refused; orders in flight looked up: 0",
+            "INFO notification: halt over: orders go out again",
+        ]
+    );
+    assert!(!observed.halted());
+}
+
+/// Still silent a second into the halt: the queue stops, and says why.
+#[test]
+fn silence_into_the_halt_stops_the_run() {
+    let (queue, _binance) = start_watched(
+        Some(candle_at(0)),
+        Observed::default(),
+        None,
+        STEADY,
+        silent_after_a_second(Duration::from_secs(1)),
+    );
+    let mut queue = holding_nothing(queue.unwrap());
+    assert!(queue.next_event().is_none());
+    let why = queue.stopped().unwrap();
+    assert!(
+        why.starts_with("no sign of life for 1.") && why.ends_with("s into the halt"),
+        "{why}"
+    );
+}
+
+/// Halted with an order in flight: it is looked up, and the lookup fails, so the queue stops.
+#[test]
+fn a_failed_lookup_while_halted_stops_the_run() {
+    let runtime = Runtime::new().unwrap();
+    let rest = runtime.block_on(Rest::start(|request| match request.method.as_str() {
+        "POST" => Answer::Json(200, include_str!("fixtures/demo-ack.json").to_string()),
+        _ => Answer::Json(200, "not json".to_string()),
+    }));
+    let (queue, _binance) = start_watched(
+        Some(candle_at(0)),
+        Observed::default(),
+        Some(rest.url.clone()),
+        STEADY,
+        silent_after_a_second(Duration::from_secs(8)),
+    );
+    let mut queue = holding_nothing(queue.unwrap());
+    let id = buy(&mut queue);
+    let lines = log_lines::with_targets(|| {
+        assert!(queue.next_event().is_none());
+    });
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("halted")).collect();
+    assert_eq!(
+        ours,
+        [
+            "ERROR binance_example::live: halted: no sign of life from market data, orders refused; orders in flight looked up: 1"
+        ]
+    );
+    let why = queue.stopped().unwrap();
+    let expected = format!("halted, and our orders' state is unknown: lookup of {id} failed: ");
+    assert!(why.starts_with(&expected), "{why}");
+}

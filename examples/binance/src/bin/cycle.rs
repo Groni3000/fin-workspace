@@ -191,6 +191,9 @@ fn live(mut args: impl Iterator<Item = String>) -> Result<(), BoxError> {
     };
     let (oms, pf) = run(&mut live, &mut strategy, Oms::default(), pf, &rms, &clock);
     let done = done(&oms, &pf, instrument);
+    if let Some(why) = live.stopped() {
+        return Err(format!("{why}; {done}").into());
+    }
     println!("{done}");
     tracing::info!(target: NOTIFY_TARGET, "{done}");
     Ok(())

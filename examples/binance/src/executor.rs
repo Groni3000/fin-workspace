@@ -88,6 +88,8 @@ pub enum Reply {
 pub struct Out {
     pub events: VecDeque<(i64, ExecEvent)>,
     pub requests: Vec<ToVenue>,
+    /// Lookups that failed: what Binance said, or didn't.
+    pub failed_lookups: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +154,19 @@ impl Executor {
     /// Orders sent and not yet over.
     pub fn in_flight(&self) -> usize {
         self.in_flight.len()
+    }
+
+    /// Looks up every order in flight, and those given up: what the stream missed may be a
+    /// trade of one of them.
+    pub fn look_up_in_flight(&self, out: &mut Out) {
+        for (&id, order) in &self.in_flight {
+            let listed = order.listed;
+            out.requests.push(ToVenue::LookUp { listed, id });
+        }
+        for (&id, order) in &self.given_up {
+            let listed = order.listed;
+            out.requests.push(ToVenue::LookUp { listed, id });
+        }
     }
 
     /// A request of the OMS at `now` (ns).
@@ -237,15 +252,7 @@ impl Executor {
                         in_flight = self.in_flight.len(),
                         "subscribed again, looking up the orders in flight"
                     );
-                    for (&id, order) in &self.in_flight {
-                        let listed = order.listed;
-                        out.requests.push(ToVenue::LookUp { listed, id });
-                    }
-                    // What the stream missed may be a trade of one of them.
-                    for (&id, order) in &self.given_up {
-                        let listed = order.listed;
-                        out.requests.push(ToVenue::LookUp { listed, id });
-                    }
+                    self.look_up_in_flight(out);
                 }
             }
             UserEvent::Reconnecting { reason, after } => {
@@ -448,6 +455,8 @@ impl Executor {
             Ok(None) => return,
             Err(e) => {
                 tracing::error!(order_id = %id, error = %e, "lookup failed: what the stream missed stays missed");
+                out.failed_lookups
+                    .push(format!("lookup of {id} failed: {e}"));
                 return;
             }
         };

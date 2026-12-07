@@ -100,3 +100,39 @@ impl RequestSink for Sent {
         self.0.push(req);
     }
 }
+
+/// Halted, every order is refused, before anything else is judged; then approved again.
+#[test]
+fn halted_every_order_is_refused() {
+    let btc = instruments::btc_usdt().instrument;
+    let observed = Observed::default();
+    observed.set_price(btc, Price::from_str_unchecked("58000"));
+    let rms = BinanceRms::new(
+        NaiveRms,
+        instruments::all().to_vec(),
+        observed.clone(),
+        None,
+    );
+    let buy = || {
+        let mut desired = Desired::new();
+        desired.set_desired_position(Position::Long(qty("0.001")));
+        let wanted = HashMap::from_iter([(btc, desired)]);
+        let mut sink = Sent::default();
+        Oms::default().reconcile(&wanted, &Portfolio::new(), &rms, &mut sink);
+        sink.0.len()
+    };
+    let lines = log_lines::lines(|| {
+        observed.set_halted(true);
+        assert_eq!(buy(), 0);
+        observed.set_halted(false);
+        assert_eq!(buy(), 1);
+    });
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("orders")).collect();
+    assert_eq!(
+        ours,
+        [
+            "ERROR orders refused: halted, no sign of life from Binance",
+            "INFO orders approved again",
+        ]
+    );
+}

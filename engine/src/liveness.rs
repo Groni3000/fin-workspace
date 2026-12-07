@@ -13,6 +13,9 @@
 //! | none | still none [`Limits::give_up_after`] into the halt | [`not_back`](OnFeed::not_back) | [`Action::Stop`] |
 //! | none | back, after a halt | [`back`](OnFeed::back) | what it was before the halt |
 //!
+//! And one the caller reports: halted, the venue couldn't say how our orders stand
+//! ([`refresh_failed`](OnFeed::refresh_failed), default [`Action::Stop`]).
+//!
 //! A candle is a sign of life too. A candle's age is taken as it arrives, from its close: so
 //! it is the delivery delay alone, the same for a 1-second candle as for a 15-minute one.
 //! Once [`current`](OnFeed::current), a candle is not [`behind`](OnFeed::behind) until it is
@@ -77,6 +80,11 @@ pub trait OnFeed {
     fn back(&mut self, after: Duration, before: Action) -> Action {
         let _ = after;
         before
+    }
+
+    /// Halted, and the venue couldn't say how our orders stand: `why`.
+    fn refresh_failed(&mut self, why: &str) -> Action {
+        Action::Stop(format!("halted, and our orders' state is unknown: {why}"))
     }
 }
 
@@ -173,6 +181,16 @@ impl<P: OnFeed> Liveness<P> {
         self.last_life = at;
         let (began, before) = self.halted.clone()?;
         let next = self.on.back(since(began, at), before);
+        self.switch(next, at)
+    }
+
+    /// Halted, the venue couldn't say how our orders stand, at `at`: `why`. The new action, if
+    /// it changed. Not halted, nothing changes.
+    pub fn refresh_failed(&mut self, why: &str, at: Timestamp) -> Option<Action> {
+        if self.now != Action::Halt {
+            return None;
+        }
+        let next = self.on.refresh_failed(why);
         self.switch(next, at)
     }
 

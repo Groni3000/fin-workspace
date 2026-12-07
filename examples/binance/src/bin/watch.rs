@@ -76,7 +76,10 @@ fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         &NaiveRms,
         &clock,
     );
-    Ok(())
+    match queue.stopped() {
+        Some(why) => Err(why.into()),
+        None => Ok(()),
+    }
 }
 
 /// The wall clock, ns since the Unix epoch.

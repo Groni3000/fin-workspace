@@ -50,6 +50,8 @@ pub struct BinanceRms<R> {
 /// Why [`BinanceRms`] refuses an order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
+    /// The run is halted: no sign of life from Binance's market data.
+    Halted,
     NotListed,
     /// On a pair that buys or sells BNB: its fee is paid in BNB, the asset it trades, so a fill
     /// doesn't move the balance by its quantity. BNB is the fee reserve, bought by hand.
@@ -69,6 +71,7 @@ pub enum Refusal {
 impl Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Halted => "halted, no sign of life from Binance",
             Self::NotListed => "not listed",
             Self::FeeAsset => "BNB pays the fees, it isn't traded",
             Self::AboveMax => "above the max quantity of a market order",
@@ -110,6 +113,9 @@ impl<R> BinanceRms<R> {
     }
 
     fn refusal(&self, order: &Order<New>) -> Option<Refusal> {
+        if self.observed.halted() {
+            return Some(Refusal::Halted);
+        }
         let instrument = order.instrument();
         let Some(listed) = self.listed.iter().find(|l| l.instrument == instrument) else {
             return Some(Refusal::NotListed);
@@ -201,7 +207,8 @@ fn or_none(value: Option<impl Display>) -> String {
 }
 
 /// What the queue has seen that [`BinanceRms`] needs and the portfolio doesn't hold: the last
-/// price of each instrument and the free BNB. Shared between the two on the engine thread.
+/// price of each instrument, the free BNB, and whether the run is halted. Shared between the
+/// two on the engine thread.
 #[derive(Clone, Default)]
 pub struct Observed(Rc<RefCell<Seen>>);
 
@@ -209,6 +216,7 @@ pub struct Observed(Rc<RefCell<Seen>>);
 struct Seen {
     prices: HashMap<Instrument, Price>,
     bnb: Option<Quantity>,
+    halted: bool,
 }
 
 impl Observed {
@@ -234,6 +242,14 @@ impl Observed {
 
     pub fn bnb(&self) -> Option<Quantity> {
         self.0.borrow().bnb
+    }
+
+    pub fn set_halted(&self, halted: bool) {
+        self.0.borrow_mut().halted = halted;
+    }
+
+    pub fn halted(&self) -> bool {
+        self.0.borrow().halted
     }
 }
 

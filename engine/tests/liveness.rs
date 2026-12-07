@@ -25,6 +25,8 @@ fn plus(time: Timestamp, seconds: f64) -> Timestamp {
 enum In {
     /// A candle that closed at this time.
     Candle(Timestamp),
+    /// The venue couldn't say how our orders stand.
+    RefreshFailed,
     /// A sign of life that is not a candle: a ping.
     Life,
     Tick,
@@ -42,6 +44,10 @@ fn play(on: impl OnFeed, start: Timestamp, steps: Vec<(Timestamp, In)>) -> Vec<S
             ),
             In::Life => ("ping".to_string(), liveness.sign_of_life(time)),
             In::Tick => ("tick".to_string(), liveness.tick(time)),
+            In::RefreshFailed => (
+                "refresh failed".to_string(),
+                liveness.refresh_failed("timed out", time),
+            ),
         };
         if let Some(action) = changed {
             lines.push(format!("{}  {what} → {action:?}", clock(time)));
@@ -196,6 +202,22 @@ fn no_sign_of_life_a_minute_into_the_halt_stops_the_run() {
             "10:00:01.300  candle closed 10:00:01.000 → Trade",
             "10:00:31.300  tick → Halt",
             "10:01:31.300  tick → Stop(\"no sign of life for 60s into the halt\")",
+        ]
+    );
+}
+
+/// Halted, and the venue can't say how our orders stand: the run stops. Not halted, a failed
+/// refresh changes nothing.
+#[test]
+fn a_failed_refresh_while_halted_stops_the_run() {
+    let mut steps = vec![(at("10:00:01"), In::RefreshFailed)];
+    steps.extend(ticks(at("10:00:00"), 30));
+    steps.push((at("10:00:35"), In::RefreshFailed));
+    assert_eq!(
+        play(Defaults, at("10:00:00"), steps),
+        [
+            "10:00:30.000  tick → Halt",
+            "10:00:35.000  refresh failed → Stop(\"halted, and our orders' state is unknown: timed out\")",
         ]
     );
 }

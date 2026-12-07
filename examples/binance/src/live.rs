@@ -106,6 +106,11 @@ impl Venue {
 ///   journal held at the start and our fills on Binance since.
 /// - A timer, and what the simulator schedules, go out at their time: before a candle that
 ///   opened later, or once the wall clock is there.
+/// - Halted ([`Action::Halt`]), the RMS refuses every order ([`Observed::set_halted`]), and
+///   every order in flight is looked up on Binance. A lookup that fails while halted is
+///   [`Liveness::refresh_failed`].
+/// - Told to stop ([`Action::Stop`]), it hands out nothing more: [`LiveQueue::stopped`] says
+///   why.
 ///
 /// Dropping it stops the feeds.
 pub struct LiveQueue<P = engine::liveness::Defaults> {
@@ -124,6 +129,8 @@ pub struct LiveQueue<P = engine::liveness::Defaults> {
     held: HashMap<Instrument, Position>,
     /// When `liveness` is next told the time, ns.
     next_tick: i64,
+    /// Why it stopped.
+    stopped: Option<String>,
     /// The last price of each instrument and the free BNB, for the RMS.
     observed: Observed,
     ready: VecDeque<(i64, Kind<Tagged<Ohlcv>>)>,
@@ -182,6 +189,7 @@ impl<P: OnFeed> LiveQueue<P> {
             seq: 0,
             held,
             next_tick: 0,
+            stopped: None,
             observed,
             ready: VecDeque::new(),
             answers: VecDeque::new(),
@@ -288,9 +296,24 @@ impl<P: OnFeed> LiveQueue<P> {
                 panic!("the bridge thread has ended, cannot send {request:?}");
             }
         }
+        let why = out.failed_lookups.join("; ");
+        if !why.is_empty()
+            && let Some(action) = self.liveness.refresh_failed(&why, Timestamp::now())
+        {
+            self.on_action(action);
+        }
+    }
+
+    /// Why it stopped handing out events, if it did.
+    pub fn stopped(&self) -> Option<&str> {
+        self.stopped.as_deref()
     }
 
     fn on_action(&mut self, action: Action) {
+        if action != Action::Halt && self.observed.halted() {
+            self.observed.set_halted(false);
+            tracing::info!(target: NOTIFY_TARGET, "halt over: orders go out again");
+        }
         match action {
             Action::Trade => {
                 self.switching = true;
@@ -303,7 +326,17 @@ impl<P: OnFeed> LiveQueue<P> {
                     tracing::error!("behind: orders go to the simulator");
                 }
             }
-            Action::Halt | Action::Stop(_) => tracing::error!("{action:?}"),
+            Action::Halt => {
+                self.observed.set_halted(true);
+                tracing::error!(
+                    "halted: no sign of life from market data, orders refused; orders in flight looked up: {}",
+                    self.executor.in_flight()
+                );
+                let mut out = Out::default();
+                self.executor.look_up_in_flight(&mut out);
+                self.take(out);
+            }
+            Action::Stop(why) => self.stopped = Some(why),
         }
     }
 
@@ -345,8 +378,8 @@ const TICK_NS: i64 = 1_000_000_000;
 impl<P: OnFeed> EventSource for LiveQueue<P> {
     type Record = Tagged<Ohlcv>;
 
-    /// Blocks until there is something for the engine. `None` if the bridge thread has ended
-    /// without saying why (it panicked; dropping the queue resumes the panic).
+    /// Blocks until there is something for the engine. `None` once stopped, or if the bridge
+    /// thread has ended without saying why (it panicked; dropping the queue resumes the panic).
     fn next_event(&mut self) -> Option<Event<Tagged<Ohlcv>>> {
         loop {
             if self.ready.is_empty() && !self.answers.is_empty() {
@@ -356,6 +389,9 @@ impl<P: OnFeed> EventSource for LiveQueue<P> {
             }
             let wall = wall();
             self.tick(wall);
+            if self.stopped.is_some() {
+                return None;
+            }
             if let Some((ts, kind)) = self.next_ready(wall) {
                 self.now = self.now.max(ts);
                 let event = Event::new(self.now, kind);
