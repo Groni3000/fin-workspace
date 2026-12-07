@@ -47,12 +47,32 @@ it as well as a live run.
 
 ## Running it
 
-The bin `examples/binance/src/bin/cycle.rs` only wires it up: arguments, startup checks, the live
-queue, and a printout of every event.
+The bin `examples/binance/src/bin/cycle.rs` only wires it up: arguments, startup checks, the
+queue, and a printout of every event. It has two modes; both run the same `Cycle`.
+
+### Backtest
 
 ```sh
-cargo run -p binance-example --bin cycle -- testnet BTCUSDT 0.0001
-cargo run -p binance-example --bin cycle -- demo BTCUSDT 0.0001 2
+cargo run -p binance-example --bin cycle -- backtest examples/binance/recordings/demo-BTCUSDT-kline_1s-1795657565.tsv 0.0002
+```
+
+Arguments: a recording of the market data stream, quantity, and cycles (3 if left out). The
+`record` bin writes recordings; `examples/binance/recordings/` has about 5 minutes from demo and
+from testnet. The run starts flat, in the simulator: a market order fills at the next candle's
+open, and each answer from the "venue" takes 150 ms. It ends with the result before fees:
+
+```
+done: held 0, 0 orders unacked, 0 working
+6 fills, result before fees: 0.00508
+```
+
+Nothing checks what Binance would: a quantity it would refuse fills here.
+
+### Live
+
+```sh
+cargo run -p binance-example --bin cycle -- live testnet BTCUSDT 0.0001
+cargo run -p binance-example --bin cycle -- live demo BTCUSDT 0.0001 2
 ```
 
 Arguments: profile, symbol, quantity, and cycles (3 if left out). In the bin, a phase is 5 s.
@@ -77,6 +97,9 @@ cycle again. Started holding, it holds for 5 s and sells; started flat, it buys 
 Then it runs all its cycles.
 
 ## Tests
+
+`the_cycle_strategy_over_the_demo_recording` in `examples/binance/tests/backtest.rs` runs the
+backtest above and pins every fill and the result.
 
 `the_cycle_strategy` in `examples/binance/tests/pipeline.rs` runs the real strategy through the
 whole pipeline on a recording from Binance's demo environment, with phases of half a second, and

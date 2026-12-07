@@ -1,6 +1,7 @@
 //! Live trading on Binance Spot.
 
 pub mod account;
+pub mod backtest;
 pub mod bridge;
 pub mod executor;
 pub mod feed;
