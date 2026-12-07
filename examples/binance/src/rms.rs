@@ -43,7 +43,7 @@ pub struct BinanceRms<R> {
     bnb_min: Option<Quantity>,
     /// Instruments the strategy wants short: logged as that starts and stops, not on every event.
     short_wanted: RefCell<HashSet<Instrument>>,
-    /// Why orders on an instrument are refused, logged as it starts, changes and stops.
+    /// Why orders on an instrument are refused, logged as it starts and changes (an error) and stops.
     refusing: RefCell<HashMap<Instrument, Refusal>>,
 }
 
@@ -174,12 +174,12 @@ impl<R: Rms> Rms for BinanceRms<R> {
         match refusal {
             Some(refusal) => {
                 if refusing.insert(instrument, refusal) != Some(refusal) {
-                    tracing::warn!(target: EXEC_TARGET,
+                    tracing::error!(target: EXEC_TARGET,
                         %instrument,
                         side = ?order.side(),
                         quantity = %order.quantity().qty(),
-                        price = ?self.observed.price(&instrument),
-                        bnb = ?self.observed.bnb(),
+                        price = %or_none(self.observed.price(&instrument)),
+                        bnb = %or_none(self.observed.bnb()),
                         "orders refused: {refusal}"
                     );
                 }
@@ -193,6 +193,11 @@ impl<R: Rms> Rms for BinanceRms<R> {
             }
         }
     }
+}
+
+/// `value` as a person reads it, or "none".
+fn or_none(value: Option<impl Display>) -> String {
+    value.map_or_else(|| "none".to_string(), |value| value.to_string())
 }
 
 /// What the queue has seen that [`BinanceRms`] needs and the portfolio doesn't hold: the last

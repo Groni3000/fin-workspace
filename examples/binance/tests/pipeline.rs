@@ -308,7 +308,7 @@ fn buys_stop_while_bnb_is_low() {
             "23:37:15.072  WARN a trade of an order not in flight",
             "23:37:15.072  DEBUG free BNB: 0.00896063",
             "23:37:21.000  candle, held 0, want 0.0001",
-            "23:37:21.000  WARN orders refused: BNB below the minimum, a buy's fee would come out of what it buys",
+            "23:37:21.000  ERROR orders refused: BNB below the minimum, a buy's fee would come out of what it buys",
             "23:37:21.000  WARN an event of an order not in flight",
             "23:37:21.000  WARN a trade of an order not in flight",
             "23:37:21.000  DEBUG free BNB: 0.02894563",

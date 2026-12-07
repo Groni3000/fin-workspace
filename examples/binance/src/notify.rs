@@ -73,7 +73,7 @@ impl Telegram {
 }
 
 /// A [`Layer`] that hands every ERROR line to a thread sending them to Telegram, under the bot's
-/// name. Lines that come while one message goes out wait and go together in the next, one
+/// name. Each line starts with who logged it: the last part of its module, as `[rms]`. Lines that come while one message goes out wait and go together in the next, one
 /// message a second at most. Past 1000 waiting, lines are counted and the count is sent instead.
 pub struct Notifier {
     lines: SyncSender<String>,
@@ -127,7 +127,7 @@ impl Flush {
         let flush = self.clone();
         let usual = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            tracing::error!("panic: {info}");
+            panic::log(info);
             flush.wait(at_most);
             usual(info);
         }));
@@ -141,6 +141,8 @@ impl<S: Subscriber> Layer<S> for Notifier {
         }
         let mut line = Line::default();
         event.record(&mut line);
+        let module = event.metadata().module_path().unwrap_or_default();
+        line.who = module.rsplit("::").next().unwrap_or_default().to_string();
         // Counted first: the thread may send it before `try_send` returns.
         self.counts.waiting.fetch_add(1, Ordering::AcqRel);
         if self.lines.try_send(line.text()).is_err() {
@@ -186,19 +188,32 @@ fn message(name: &str, lines: &[String], dropped: usize) -> String {
     text
 }
 
-/// An event's message, then its fields.
+/// Its own module, so the line says `[panic]`.
+mod panic {
+    pub(super) fn log(info: &std::panic::PanicHookInfo<'_>) {
+        tracing::error!("{info}");
+    }
+}
+
+/// Who logged an event, its message, then its fields.
 #[derive(Default)]
 struct Line {
+    who: String,
     message: String,
     fields: Vec<String>,
 }
 
 impl Line {
     fn text(self) -> String {
-        if self.fields.is_empty() {
-            self.message
+        let Self {
+            who,
+            message,
+            fields,
+        } = self;
+        if fields.is_empty() {
+            format!("[{who}] {message}")
         } else {
-            format!("{} ({})", self.message, self.fields.join(", "))
+            format!("[{who}] {message} ({})", fields.join(", "))
         }
     }
 }

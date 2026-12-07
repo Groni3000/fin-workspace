@@ -52,6 +52,13 @@ fn logged(telegram: Telegram, log: impl FnOnce()) -> Flush {
     flush
 }
 
+/// Logs from a module of its own, as the RMS does.
+mod rms {
+    pub fn refuse() {
+        tracing::error!("orders refused: no price seen yet");
+    }
+}
+
 fn text(request: &HttpRequest) -> String {
     let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
     assert_eq!(body["chat_id"], -100);
@@ -69,11 +76,26 @@ fn an_error_line_goes_out_under_the_bot_s_name_and_nothing_else_does() {
             "the journal can't be written"
         );
         tracing::info!("nor this");
+        rms::refuse();
     });
     assert!(flush.wait(Duration::from_secs(5)));
+    // One message or two, as the sending thread happens to wake.
+    let lines: Vec<String> = bot
+        .all()
+        .iter()
+        .flat_map(|request| {
+            let text = text(request);
+            let (name, lines) = text.split_once('\n').unwrap();
+            assert_eq!(name, "cycle-demo");
+            lines.lines().map(str::to_string).collect::<Vec<_>>()
+        })
+        .collect();
     assert_eq!(
-        text(&bot.next()),
-        "cycle-demo\nthe journal can't be written (order_id=7, error=disk full)"
+        lines,
+        [
+            "[notify] the journal can't be written (order_id=7, error=disk full)",
+            "[rms] orders refused: no price seen yet",
+        ]
     );
 }
 
@@ -94,8 +116,8 @@ fn lines_that_come_while_one_goes_out_go_together_a_second_later() {
         "{:?}",
         sent.elapsed()
     );
-    assert_eq!(text(&first), "cycle-demo\nfirst");
-    assert_eq!(text(&then), "cycle-demo\nsecond\nthird");
+    assert_eq!(text(&first), "cycle-demo\n[notify] first");
+    assert_eq!(text(&then), "cycle-demo\n[notify] second\n[notify] third");
     assert!(flush.wait(Duration::from_secs(5)));
 }
 

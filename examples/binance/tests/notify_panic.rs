@@ -31,7 +31,7 @@ fn a_panic_goes_out_before_the_usual_message() {
     let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
     let text = body["text"].as_str().unwrap();
     assert!(
-        text.starts_with("cycle-demo\npanic: panicked at examples/binance/tests/notify_panic.rs:")
+        text.starts_with("cycle-demo\n[panic] panicked at examples/binance/tests/notify_panic.rs:")
             && text.ends_with(":\nboom"),
         "{text}"
     );

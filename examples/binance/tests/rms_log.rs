@@ -55,7 +55,12 @@ fn refusals_are_logged_as_they_start_change_and_stop() {
     let btc = instruments::btc_usdt().instrument;
     let observed = Observed::default();
     let min = Some("0.01".parse().unwrap());
-    let rms = BinanceRms::new(NaiveRms, instruments::all().to_vec(), observed.clone(), min);
+    // As Binance lists BTCUSDT: at least 5 USDT an order.
+    let mut listed = instruments::all().to_vec();
+    for listed in listed.iter_mut().filter(|l| l.instrument == btc) {
+        listed.min_notional = "5".parse().unwrap();
+    }
+    let rms = BinanceRms::new(NaiveRms, listed, observed.clone(), min);
     let buy = || {
         let mut desired = Desired::new();
         desired.set_desired_position(Position::Long(qty("0.001")));
@@ -64,10 +69,12 @@ fn refusals_are_logged_as_they_start_change_and_stop() {
         Oms::default().reconcile(&wanted, &Portfolio::new(), &rms, &mut sink);
         sink.0.len()
     };
-    let lines = log_lines::lines(|| {
+    let lines = log_lines::with_fields(|| {
         assert_eq!(buy(), 0);
         assert_eq!(buy(), 0);
         observed.set_bnb("0.01".parse().unwrap());
+        assert_eq!(buy(), 0);
+        observed.set_price(btc, Price::from_str_unchecked("1000"));
         assert_eq!(buy(), 0);
         observed.set_price(btc, Price::from_str_unchecked("58000"));
         assert_eq!(buy(), 1);
@@ -77,9 +84,10 @@ fn refusals_are_logged_as_they_start_change_and_stop() {
     assert_eq!(
         ours,
         [
-            "WARN orders refused: BNB below the minimum, a buy's fee would come out of what it buys",
-            "WARN orders refused: no price seen yet",
-            "INFO orders approved again",
+            "ERROR orders refused: BNB below the minimum, a buy's fee would come out of what it buys (instrument=Crypto:Crypto|BTC/Crypto|USDT@XXXX, side=Buy, quantity=0.001, price=none, bnb=none)",
+            "ERROR orders refused: no price seen yet (instrument=Crypto:Crypto|BTC/Crypto|USDT@XXXX, side=Buy, quantity=0.001, price=none, bnb=0.01)",
+            "ERROR orders refused: worth less than the minimum notional (instrument=Crypto:Crypto|BTC/Crypto|USDT@XXXX, side=Buy, quantity=0.001, price=1000, bnb=0.01)",
+            "INFO orders approved again (instrument=Crypto:Crypto|BTC/Crypto|USDT@XXXX)",
         ]
     );
 }
