@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use binance_example::account::{OrderState, order_state, trade};
-use binance_example::executor::{Executor, Out, Reply, ToVenue};
+use binance_example::executor::{Executor, Out, Reply, ToVenue, near_limits};
 use binance_example::instruments::{self, Listed};
 use binance_example::user_feed::{Reason, UserEvent};
 use binance_example::user_stream::{Trade, parse};
@@ -562,4 +562,41 @@ fn losing_the_stream_panics() {
         reason: Reason::NotSubscribed,
     };
     executor.on_user(lost, &mut out);
+}
+
+/// The rate-limit headers of a demo order's answer (2026-12-07), with `counts` for the used
+/// weight per minute, orders per 10 s and orders per day, as the SDK reads them.
+fn used(counts: [u32; 3]) -> Vec<binance_sdk::models::RestApiRateLimit> {
+    let [weight, orders_10s, orders_day] = counts.map(|n| n.to_string());
+    let headers = std::collections::HashMap::from([
+        ("x-mbx-order-count-10s".to_string(), orders_10s),
+        ("x-mbx-order-count-1d".to_string(), orders_day),
+        ("x-mbx-used-weight".to_string(), weight.clone()),
+        ("x-mbx-used-weight-1m".to_string(), weight),
+        (
+            "x-mbx-uuid".to_string(),
+            "6de5a43d-e636-4f2a-8ee2-91980b12cd14".to_string(),
+        ),
+    ]);
+    binance_sdk::common::utils::parse_rate_limit_headers(&headers)
+}
+
+#[test]
+fn demo_s_answer_is_far_from_every_limit() {
+    assert!(near_limits(&used([21, 1, 3])).is_empty());
+}
+
+#[test]
+fn a_limit_is_warned_about_from_80_percent() {
+    assert!(near_limits(&used([4799, 79, 159_999])).is_empty());
+    let mut warnings = near_limits(&used([4800, 80, 160_000]));
+    warnings.sort();
+    assert_eq!(
+        warnings,
+        [
+            "rate limit: 160000 of 200000 orders per day used",
+            "rate limit: 4800 of 6000 request weight per minute used",
+            "rate limit: 80 of 100 orders per 10 s used",
+        ]
+    );
 }

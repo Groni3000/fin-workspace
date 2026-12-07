@@ -21,6 +21,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use binance_sdk::errors::ConnectorError;
+use binance_sdk::models::{Interval, RateLimitType, RestApiRateLimit};
 use binance_sdk::spot::rest_api::{
     NewOrderNewOrderRespTypeEnum, NewOrderParams, NewOrderSideEnum, NewOrderTypeEnum, RestApi,
 };
@@ -544,7 +545,12 @@ async fn place(client: &RestApi, order: &Order<New>, listed: &Listed) -> Reply {
         Err(e) => return Reply::Refused(id, format!("not sent: {e}")),
     };
     match client.new_order(params).await {
-        Ok(_) => Reply::Placed(id),
+        Ok(response) => {
+            for warning in near_limits(response.rate_limits.as_deref().unwrap_or_default()) {
+                tracing::warn!("{warning}");
+            }
+            Reply::Placed(id)
+        }
         Err(e) => match e.downcast_ref::<ConnectorError>() {
             Some(
                 refused @ (ConnectorError::BadRequestError { .. }
@@ -557,6 +563,47 @@ async fn place(client: &RestApi, order: &Order<New>, listed: &Listed) -> Reply {
             _ => Reply::Unknown(id, without_url(&format!("{e:#}"))),
         },
     }
+}
+
+/// Binance's limits as `exchangeInfo` lists them, the same on live and demo: what, per how many
+/// of what, how much, and in words.
+const LIMITS: [(RateLimitType, u32, Interval, u32, &str); 3] = [
+    (
+        RateLimitType::RequestWeight,
+        1,
+        Interval::Minute,
+        6000,
+        "request weight per minute",
+    ),
+    (
+        RateLimitType::Orders,
+        10,
+        Interval::Second,
+        100,
+        "orders per 10 s",
+    ),
+    (
+        RateLimitType::Orders,
+        1,
+        Interval::Day,
+        200_000,
+        "orders per day",
+    ),
+];
+
+/// A warning for each limit `used` has reached 80% of, from what Binance says with an answer.
+pub fn near_limits(used: &[RestApiRateLimit]) -> Vec<String> {
+    used.iter()
+        .filter_map(|used| {
+            let (_, _, _, limit, words) = LIMITS.iter().find(|(what, per, interval, _, _)| {
+                *what == used.rate_limit_type
+                    && *per == used.interval_num
+                    && *interval == used.interval
+            })?;
+            (used.count * 5 >= limit * 4)
+                .then(|| format!("rate limit: {} of {limit} {words} used", used.count))
+        })
+        .collect()
 }
 
 /// The SDK's message, with Binance's own answer when it kept it: the message alone drops the
