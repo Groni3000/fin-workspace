@@ -1774,6 +1774,7 @@ dependencies = [
  "jiff 1.0.1",
  "proptest",
  "tracing",
+ "tracing-subscriber",
  "tradeprim",
  "uuid",
 ]

@@ -13,3 +13,5 @@ tracing = "0.1"
 
 [dev-dependencies]
 proptest = "1.11.0"
+# Captures the log lines in `tests/rejects_in_a_row.rs`; already in the tree through `engine`.
+tracing-subscriber = "0.3"

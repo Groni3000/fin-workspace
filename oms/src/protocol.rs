@@ -2,6 +2,7 @@
 //! [`Request`]s going out, [`ExecEvent`]s coming back. No market data here, so
 //! nothing in it is generic over a record type.
 
+use std::fmt::{self, Display};
 use std::time::Duration;
 
 use instrid::instruments::Instrument;
@@ -43,6 +44,18 @@ pub enum RejectReason {
     DuplicateOrderId,
     /// Free text for a live trading.
     Venue(String),
+}
+
+impl Display for RejectReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedOrderType(order_type) => {
+                write!(f, "unsupported order type {order_type:?}")
+            }
+            Self::DuplicateOrderId => write!(f, "duplicate order id"),
+            Self::Venue(text) => write!(f, "{text}"),
+        }
+    }
 }
 
 /// What the trading side asks an executor to do.

@@ -11,7 +11,7 @@ use crate::{
     fill::Fill,
     order::{FillOutcome, New, Order, OrderBuilder, OrderType, Working},
     portfolio::Portfolio,
-    protocol::{ExecEvent, Request, RequestSink, Timer},
+    protocol::{ExecEvent, RejectReason, Request, RequestSink, Timer},
     rms::Rms,
 };
 
@@ -19,6 +19,8 @@ use crate::{
 /// Each reject in a row doubles it, up to [`BACKOFF_MAX`].
 pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// This many rejects in a row on an instrument is an error, once until an order goes through.
+pub const REJECTS_IN_A_ROW: u32 = 3;
 
 #[derive(Default, Debug)]
 pub struct Oms {
@@ -38,6 +40,8 @@ struct Backoff {
     waiting: bool,
     /// The wait after the next reject.
     next: Duration,
+    /// Since the last order that went through, counted as each wait begins.
+    in_a_row: u32,
 }
 
 impl Oms {
@@ -78,8 +82,8 @@ impl Oms {
             ExecEvent::Fill(f) => {
                 self.on_fill(f, pf);
             }
-            ExecEvent::Reject(id, _reason) => {
-                self.on_reject(id, pf);
+            ExecEvent::Reject(id, reason) => {
+                self.on_reject(id, reason, pf);
             }
             ExecEvent::CancelResponse(id, success) => {
                 self.on_cancel_response(id, success, pf);
@@ -88,7 +92,7 @@ impl Oms {
         }
     }
 
-    fn on_reject(&mut self, order_id: &OrderId, pf: &mut Portfolio) {
+    fn on_reject(&mut self, order_id: &OrderId, reason: &RejectReason, pf: &mut Portfolio) {
         tracing::warn!(target: EXEC_TARGET, order_id = ?order_id, "reject");
         // Rejected order may be in both unacked or working.
         //
@@ -102,7 +106,7 @@ impl Oms {
         match order {
             Some(o) => {
                 self.pending_cancels.remove(&o.order_id());
-                self.back_off(o.instrument());
+                self.back_off(o.instrument(), reason);
                 pf.push_order(o.into_rejected());
             }
             None => {
@@ -112,14 +116,20 @@ impl Oms {
     }
 
     /// No new order for `instrument` until its timer comes due. A reject while it already waits
-    /// changes nothing: it was sent before the wait began.
-    fn back_off(&mut self, instrument: Instrument) {
+    /// changes nothing: it was sent before the wait began. The [`REJECTS_IN_A_ROW`]th reject in
+    /// a row is an error, for someone to look.
+    fn back_off(&mut self, instrument: Instrument, reason: &RejectReason) {
         let backoff = self.backoff.entry(instrument).or_insert(Backoff {
             waiting: false,
             next: BACKOFF_FIRST,
+            in_a_row: 0,
         });
         if backoff.waiting {
             return;
+        }
+        backoff.in_a_row += 1;
+        if backoff.in_a_row == REJECTS_IN_A_ROW {
+            tracing::error!(target: EXEC_TARGET, %instrument, "{REJECTS_IN_A_ROW} rejects in a row, the last: {reason}");
         }
         let wait = backoff.next;
         backoff.waiting = true;
@@ -136,10 +146,12 @@ impl Oms {
         }
     }
 
-    /// An order for `instrument` went through: the next reject waits [`BACKOFF_FIRST`] again.
+    /// An order for `instrument` went through: the next reject waits [`BACKOFF_FIRST`] again,
+    /// and is the first in a row.
     fn went_through(&mut self, instrument: Instrument) {
         if let Some(backoff) = self.backoff.get_mut(&instrument) {
             backoff.next = BACKOFF_FIRST;
+            backoff.in_a_row = 0;
         }
     }
 
