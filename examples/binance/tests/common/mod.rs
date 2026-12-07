@@ -75,6 +75,10 @@ pub fn always_current() -> Liveness<Defaults> {
 }
 
 pub const SOON: Duration = Duration::from_secs(2);
+
+/// How long the SDK may take to connect: longer than [`SOON`], as many tests starting at once
+/// on a busy machine have taken over 2 s.
+pub const CONNECTING: Duration = Duration::from_secs(10);
 /// How long to wait before concluding that something doesn't happen.
 pub const A_WHILE: Duration = Duration::from_millis(700);
 
@@ -184,7 +188,7 @@ impl Server {
     }
 
     pub async fn next_connection(&mut self) -> Connection {
-        timeout(SOON, self.connections.recv())
+        timeout(CONNECTING, self.connections.recv())
             .await
             .expect("a connection in time")
             .unwrap()

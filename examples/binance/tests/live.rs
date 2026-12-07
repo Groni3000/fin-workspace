@@ -3,8 +3,8 @@
 mod common;
 mod log_lines;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use binance_example::feed::{self, Watchdog};
@@ -82,8 +82,37 @@ fn venue(market: String, user: String, rest: Option<String>) -> Venue {
     }
 }
 
+/// How many of these tests run at once. Each starts SDK clients and runtimes of its own:
+/// all at once, on a machine busy right after a build, connecting took over 2 s.
+const AT_ONCE: usize = 4;
+
+/// One of [`AT_ONCE`] places, held for as long as a test runs against a fake Binance.
+struct Slot;
+
+static TAKEN: Mutex<usize> = Mutex::new(0);
+static FREED: Condvar = Condvar::new();
+
+impl Slot {
+    fn take() -> Self {
+        let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+        while *taken >= AT_ONCE {
+            taken = FREED.wait(taken).unwrap_or_else(PoisonError::into_inner);
+        }
+        *taken += 1;
+        Self
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *TAKEN.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        FREED.notify_one();
+    }
+}
+
 /// Binance's side, once the queue is up.
 struct Binance {
+    _slot: Slot,
     _runtime: Runtime,
     server: Server,
     market: Connection,
@@ -156,6 +185,8 @@ fn start_watched(
     watchdog: Watchdog,
     liveness: Liveness<Defaults>,
 ) -> (Result<LiveQueue, BoxError>, Binance) {
+    log_lines::listen_everywhere();
+    let slot = Slot::take();
     let runtime = Runtime::new().unwrap();
     let mut server = runtime.block_on(Server::start());
     let url = server.url.clone();
@@ -192,6 +223,7 @@ fn start_watched(
     );
     let (server, market, user) = binance.join().unwrap();
     let binance = Binance {
+        _slot: slot,
         _runtime: runtime,
         server,
         market,
@@ -242,6 +274,8 @@ fn candles_come_out_at_their_own_time() {
 
 #[test]
 fn losing_the_feed_before_the_start_fails_it() {
+    log_lines::listen_everywhere();
+    let _slot = Slot::take();
     let url = Runtime::new().unwrap().block_on(unreachable_url());
     let started = LiveQueue::start(
         venue(url.clone(), url, None),
@@ -286,6 +320,8 @@ fn the_start_waits_for_a_candle() {
 /// Candles come, the user data stream never subscribes: no start.
 #[test]
 fn the_start_waits_for_the_user_data_stream() {
+    log_lines::listen_everywhere();
+    let _slot = Slot::take();
     let runtime = Runtime::new().unwrap();
     let mut server = runtime.block_on(Server::start());
     let market = server.url.clone();
@@ -831,7 +867,8 @@ fn silence_halts_and_the_next_candle_ends_the_halt() {
     assert!(!observed.halted());
 }
 
-/// Still silent a second into the halt: the queue stops, and says why.
+/// Still silent a second into the halt: the queue stops, and says why. The halt isn't over:
+/// no order goes out.
 #[test]
 fn silence_into_the_halt_stops_the_run() {
     let (queue, _binance) = start_watched(
@@ -842,7 +879,16 @@ fn silence_into_the_halt_stops_the_run() {
         silent_after_a_second(Duration::from_secs(1)),
     );
     let mut queue = holding_nothing(queue.unwrap());
-    assert!(queue.next_event().is_none());
+    let lines = log_lines::with_targets(|| {
+        assert!(queue.next_event().is_none());
+    });
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("halt")).collect();
+    assert_eq!(
+        ours,
+        [
+            "ERROR binance_example::live: halted: no sign of life from market data, orders refused; orders in flight looked up: 0"
+        ]
+    );
     let why = queue.stopped().unwrap();
     assert!(
         why.starts_with("no sign of life for 1.") && why.ends_with("s into the halt"),
@@ -870,7 +916,7 @@ fn a_failed_lookup_while_halted_stops_the_run() {
     let lines = log_lines::with_targets(|| {
         assert!(queue.next_event().is_none());
     });
-    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("halted")).collect();
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("halt")).collect();
     assert_eq!(
         ours,
         [

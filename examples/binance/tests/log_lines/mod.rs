@@ -2,13 +2,13 @@
 //!
 //! `tracing` caches per call site whether anyone listens: a test on another thread reaching the
 //! same call site with no subscriber can make this miss lines. A test file that checks a line
-//! must have no other test reaching it.
+//! must have no other test reaching it, or have every test call [`listen_everywhere`] first.
 
 // Each test file uses part of it.
 #![allow(dead_code)]
 
 use std::fmt::Debug;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
@@ -26,6 +26,17 @@ pub fn with_fields(f: impl FnOnce()) -> Vec<String> {
 /// As `LEVEL target: message`.
 pub fn with_targets(f: impl FnOnce()) -> Vec<String> {
     captured(f, false, true)
+}
+
+/// Installs, once, a subscriber for every thread that listens to every call site and keeps
+/// nothing: no call site is then cached as unheard, and a capture misses no line. Called first
+/// by each test of a file, before anything logs.
+pub fn listen_everywhere() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry())
+            .expect("no other global subscriber");
+    });
 }
 
 fn captured(f: impl FnOnce(), fields: bool, targets: bool) -> Vec<String> {

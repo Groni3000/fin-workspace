@@ -310,7 +310,7 @@ impl<P: OnFeed> LiveQueue<P> {
     }
 
     fn on_action(&mut self, action: Action) {
-        if action != Action::Halt && self.observed.halted() {
+        if matches!(action, Action::Trade | Action::Simulate) && self.observed.halted() {
             self.observed.set_halted(false);
             tracing::info!(target: NOTIFY_TARGET, "halt over: orders go out again");
         }
