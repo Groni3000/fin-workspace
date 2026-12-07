@@ -10,10 +10,10 @@ use std::{error::Error, path::Path};
 use jiff::Timestamp;
 use oms::EXEC_TARGET;
 use tracing_subscriber::{
-    EnvFilter, Layer,
+    EnvFilter, Layer, Registry,
     filter::filter_fn,
     fmt::{self, format::Writer, time::FormatTime},
-    layer::SubscriberExt,
+    layer::{Identity, SubscriberExt},
     util::SubscriberInitExt,
 };
 use weekly::WeeklyFile;
@@ -64,6 +64,20 @@ pub fn init(
     dir: impl AsRef<Path>,
     prefix: &str,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    init_with(clock, dir, prefix, Identity::new())
+}
+
+/// [`init`], with `extra` seeing every line too, whatever `RUST_LOG` says: for example one that
+/// sends errors somewhere someone reads them. `None` is no extra layer.
+pub fn init_with<L>(
+    clock: SimClock,
+    dir: impl AsRef<Path>,
+    prefix: &str,
+    extra: L,
+) -> Result<(), Box<dyn Error + Send + Sync>>
+where
+    L: Layer<Registry> + Send + Sync + 'static,
+{
     let dir = dir.as_ref();
     let weekly = |name: &str| WeeklyFile::new(dir, &format!("{prefix}.{name}"));
 
@@ -81,6 +95,7 @@ pub fn init(
         .with_filter(filter_fn(|meta| meta.target() != EXEC_TARGET));
 
     tracing_subscriber::registry()
+        .with(extra)
         .with(exec)
         .with(diag)
         .try_init()?;

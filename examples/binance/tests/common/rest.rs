@@ -13,6 +13,7 @@ pub struct HttpRequest {
     pub method: String,
     pub path: String,
     pub query: HashMap<String, String>,
+    pub body: String,
 }
 
 pub enum Answer {
@@ -78,8 +79,12 @@ async fn connection(mut tcp: TcpStream, answer: Answers, requests: UnboundedSend
                 return;
             }
         }
+        let body = String::from_utf8_lossy(&buf[head_end..head_end + length]).to_string();
         buf.drain(..head_end + length);
-        let request = parse(&head);
+        let request = HttpRequest {
+            body,
+            ..parse(&head)
+        };
         let reply = answer(&request);
         let _ = requests.send(request);
         let (status, body) = match reply {
@@ -123,5 +128,6 @@ fn parse(head: &str) -> HttpRequest {
         method,
         path: path.to_string(),
         query,
+        body: String::new(),
     }
 }

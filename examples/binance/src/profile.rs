@@ -19,6 +19,23 @@ use crate::Env;
 pub struct Profile {
     pub env: Env,
     pub keys: Keys,
+    /// Where error lines go; none without a `telegram` table.
+    pub telegram: Option<Telegram>,
+}
+
+/// A Telegram bot's token and the chat it writes to. `Debug` redacts the token.
+pub struct Telegram {
+    pub token: String,
+    pub chat_id: i64,
+}
+
+impl Debug for Telegram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Telegram")
+            .field("token", &"[REDACTED]")
+            .field("chat_id", &self.chat_id)
+            .finish()
+    }
 }
 
 /// The API key, the private key (PEM) and its passphrase. `Debug` redacts all three.
@@ -48,6 +65,14 @@ struct RawProfile {
     api_key_path: PathBuf,
     private_key_path: PathBuf,
     private_key_passphrase_env: Option<String>,
+    telegram: Option<RawTelegram>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTelegram {
+    token_path: PathBuf,
+    chat_id: i64,
 }
 
 #[derive(Debug)]
@@ -146,6 +171,17 @@ impl Profile {
                 path: private_key_path,
                 source,
             })?;
+        let telegram = match raw.telegram {
+            None => None,
+            Some(RawTelegram {
+                token_path,
+                chat_id,
+            }) => {
+                let token_path = absolute("telegram.token_path", token_path)?;
+                let token = read(&token_path)?.trim().to_string();
+                Some(Telegram { token, chat_id })
+            }
+        };
         Ok(Self {
             env: raw.env,
             keys: Keys {
@@ -153,6 +189,7 @@ impl Profile {
                 private_key,
                 passphrase,
             },
+            telegram,
         })
     }
 
@@ -352,7 +389,63 @@ mod tests {
         let profile = Profile::from_toml(&text, "p", |_| Some("secret".to_string())).unwrap();
         assert_eq!(
             format!("{profile:?}"),
-            "Profile { env: Live, keys: Keys { api_key: \"[REDACTED]\", private_key: \"[REDACTED]\", passphrase: Some(\"[REDACTED]\") } }"
+            "Profile { env: Live, keys: Keys { api_key: \"[REDACTED]\", private_key: \"[REDACTED]\", passphrase: Some(\"[REDACTED]\") }, telegram: None }"
+        );
+    }
+
+    fn with_telegram(dir: &Dir, table: &str) -> String {
+        format!("{}\n[p.telegram]\n{table}", dir.profile("live", ""))
+    }
+
+    #[test]
+    fn telegram_is_optional_and_its_token_is_read_and_trimmed() {
+        let dir = Dir::new("telegram");
+        let profile = Profile::from_toml(&dir.profile("live", ""), "p", no_env).unwrap();
+        assert!(profile.telegram.is_none());
+
+        std::fs::write(dir.0.join("bot-token"), "123:abc\n").unwrap();
+        let table = format!(
+            "token_path = \"{}\"\nchat_id = -100",
+            dir.0.join("bot-token").display()
+        );
+        let profile = Profile::from_toml(&with_telegram(&dir, &table), "p", no_env).unwrap();
+        let telegram = profile.telegram.unwrap();
+        assert_eq!(
+            (telegram.token.as_str(), telegram.chat_id),
+            ("123:abc", -100)
+        );
+        assert_eq!(
+            format!("{telegram:?}"),
+            "Telegram { token: \"[REDACTED]\", chat_id: -100 }"
+        );
+    }
+
+    #[test]
+    fn a_telegram_table_is_checked_like_the_rest() {
+        let dir = Dir::new("telegram-bad");
+        let cases = [
+            (
+                "token_path = \"bot-token\"\nchat_id = 1",
+                "telegram.token_path must be an absolute path (`~` is not expanded): bot-token",
+            ),
+            (
+                "token_path = \"/bot-token\"\nchatid = 1",
+                "unknown field `chatid`",
+            ),
+            ("token_path = \"/bot-token\"", "missing field `chat_id`"),
+        ];
+        for (table, message) in cases {
+            let err = Profile::from_toml(&with_telegram(&dir, table), "p", no_env).unwrap_err();
+            assert!(err.to_string().contains(message), "{err}");
+        }
+        let missing = format!(
+            "token_path = \"{}\"\nchat_id = 1",
+            dir.0.join("bot-token").display()
+        );
+        let err = Profile::from_toml(&with_telegram(&dir, &missing), "p", no_env).unwrap_err();
+        assert!(
+            matches!(err, ProfileError::Read { ref path, .. } if *path == dir.0.join("bot-token")),
+            "{err:?}"
         );
     }
 }

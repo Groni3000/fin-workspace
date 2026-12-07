@@ -6,19 +6,23 @@
 //! profile left in its journal (`examples/binance/journal/<profile>-cycle.json`) and starts
 //! holding what that says, takes the symbol's filters from Binance, and checks the fees: where
 //! they're charged they must be paid in BNB, with at least [`rms::BNB_MIN`] free. Prints every
-//! event; the order life cycle goes to the execution log in `examples/binance/logs/`. Ctrl-C
-//! stops it wherever it is: what it holds then stays held, and the next start holds it too.
+//! event; the order life cycle goes to the execution log in `examples/binance/logs/`. With a
+//! `telegram` table in the profile, every error line also goes to that chat, and so does the
+//! error or panic that stops it. Ctrl-C stops it wherever it is: what it holds then stays held,
+//! and the next start holds it too.
 
 use std::cell::Cell;
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use binance_example::executor::RESOLVE_AT;
 use binance_example::instruments::{self, Listed};
 use binance_example::journal::{Journal, Settled};
 use binance_example::live::{LiveQueue, Venue};
+use binance_example::notify::{self, Flush, Telegram};
 use binance_example::orders::{BoxError, trading_client};
 use binance_example::profile::Profile;
 use binance_example::rms::{self, BinanceRms, Observed};
@@ -47,16 +51,28 @@ const LOGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/logs");
 const JOURNALS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/journal");
 
 const PHASE: Duration = Duration::from_secs(5);
+/// How long the end waits for error lines still on their way to Telegram.
+const FLUSH_WAIT: Duration = Duration::from_secs(10);
+
+/// Set once notifications are on.
+static NOTIFIED: OnceLock<Flush> = OnceLock::new();
 
 type Record = Tagged<Ohlcv>;
 
 fn main() -> ExitCode {
-    match start() {
+    let result = start();
+    if let Err(e) = &result {
+        eprintln!("error: {e}");
+        tracing::error!("stopped: {e}");
+    }
+    if let Some(flush) = NOTIFIED.get()
+        && !flush.wait(FLUSH_WAIT)
+    {
+        eprintln!("some error lines didn't reach Telegram in {FLUSH_WAIT:?}");
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
-        }
+        Err(_) => ExitCode::FAILURE,
     }
 }
 
@@ -121,7 +137,8 @@ struct Started {
     clock: SimClock,
 }
 
-/// Loads the profile `name`, opens its journal, starts the logs, settles what the last run left,
+/// Loads the profile `name`, opens its journal, starts the logs (and the notifications, if the
+/// profile has them: a first message checks the bot and the chat), settles what the last run left,
 /// takes `symbol`'s filters from Binance, checks the fees, and starts the live queue. Prints what
 /// it found.
 fn startup(name: &str, symbol: &str) -> Result<Started, BoxError> {
@@ -133,8 +150,26 @@ fn startup(name: &str, symbol: &str) -> Result<Started, BoxError> {
     let journal = Path::new(JOURNALS).join(format!("{name}-cycle.json"));
     let mut journal = Journal::open(&journal)?;
 
+    let prefix = format!("cycle-{name}");
+    let notifier = match &profile.telegram {
+        None => {
+            println!("notifications: off (no [{name}.telegram] in the profiles)");
+            None
+        }
+        Some(bot) => {
+            let telegram = Telegram::new(&bot.token, bot.chat_id)?;
+            telegram
+                .send(&format!("{prefix}: starting, errors come here"))
+                .map_err(|e| format!("Telegram: {e}"))?;
+            let (notifier, flush) = notify::start(prefix.clone(), telegram);
+            flush.on_panic(FLUSH_WAIT);
+            let _ = NOTIFIED.set(flush);
+            println!("notifications: Telegram");
+            Some(notifier)
+        }
+    };
     let clock = SimClock::new();
-    telemetry::init(clock.clone(), LOGS, &format!("cycle-{name}"))?;
+    telemetry::init_with(clock.clone(), LOGS, &prefix, notifier)?;
     println!("{symbol} on {name} ({:?}); logs in {LOGS}", profile.env);
 
     let observed = Observed::default();

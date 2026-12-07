@@ -13,6 +13,13 @@
 #   live     real money
 #
 # Keys are per environment: a testnet key does not work on demo or live.
+#
+# Optional, per profile: a `telegram` table sends every error line of a run (`cycle`) to a
+# Telegram chat. Leave it out and nothing is sent. To set it up:
+#   1. Create a bot with @BotFather; it gives the bot's token. Put the token alone in a file
+#      next to the keys (`chmod 600`).
+#   2. Send the bot any message, then open https://api.telegram.org/bot<token>/getUpdates in a
+#      browser: `message.chat.id` is the chat id.
 
 [testnet]
 env = "testnet"
@@ -30,3 +37,7 @@ private_key_path = "/home/<you>/.config/fin-workspace/binance/demo-ed25519.pem"
 env = "live"
 api_key_path = "/home/<you>/.config/fin-workspace/binance/live-api-key"
 private_key_path = "/home/<you>/.config/fin-workspace/binance/live-ed25519.pem"
+
+# [live.telegram]
+# token_path = "/home/<you>/.config/fin-workspace/telegram-bot-token"
+# chat_id = 123456789

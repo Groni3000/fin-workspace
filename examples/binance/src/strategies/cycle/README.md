@@ -58,6 +58,11 @@ cargo run -p binance-example --bin cycle -- demo BTCUSDT 0.0001 2
 Arguments: profile, symbol, quantity, and cycles (3 if left out). In the bin, a phase is 5 s.
 Ctrl-C stops it wherever it is, and whatever it holds then stays held.
 
+If the profile has a `telegram` table (see `profiles.example.toml`), every error line goes to
+that chat, under `cycle-<profile>`, and so does the error or panic that stops the run. Lines
+that come together go in one message, one a second at most. Without the table nothing is sent,
+and the start says `notifications: off`.
+
 ## Stopping and starting again
 
 Every order and fill goes into a journal, `examples/binance/journal/<profile>-cycle.json`

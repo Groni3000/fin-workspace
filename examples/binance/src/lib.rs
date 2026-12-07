@@ -9,6 +9,7 @@ pub mod instruments;
 pub mod journal;
 pub mod kline;
 pub mod live;
+pub mod notify;
 pub mod orders;
 pub mod profile;
 pub mod rms;
