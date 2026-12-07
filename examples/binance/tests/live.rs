@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use binance_example::feed::Watchdog;
+use binance_example::feed::{self, Watchdog};
 use binance_example::instruments;
 use binance_example::live::{LiveQueue, Venue};
 use binance_example::orders::BoxError;
@@ -19,16 +19,17 @@ use binance_sdk::config::{
 use binance_sdk::spot::{SpotRestApi, SpotWsApi, SpotWsStreams};
 use common::rest::{Answer, Rest};
 use common::{
-    A_WHILE, Command, Connection, SESSION_STATUS, Server, USER_DATA_SUBSCRIBE, candle_at, trade_at,
-    unreachable_url,
+    A_WHILE, Command, Connection, SESSION_STATUS, SOON, Server, USER_DATA_SUBSCRIBE, candle_at,
+    trade_at, unreachable_url,
 };
 use engine::event::{EventSource, Kind};
+use engine::liveness::{Defaults, Limits, Liveness};
 use mdata::{HasTimestamp, HasVolume};
 use oms::order::OrderBuilder;
 use oms::protocol::{ExecEvent, RejectReason, Request, RequestSink, Timer};
 use tokio::runtime::Runtime;
 use tradeprim::Side;
-use tradeprim::position::NonZeroQuantity;
+use tradeprim::position::{NonZeroQuantity, Position};
 
 /// Gives up within seconds, so a queue that never hands anything out fails instead of hanging.
 const WATCHDOG: Watchdog = Watchdog {
@@ -97,20 +98,63 @@ fn started(observed: Observed, rest: Option<String>) -> (LiveQueue, Binance) {
 }
 
 /// Starts the queue against a fake Binance that subscribes both streams and then sends `first`.
+/// Every candle is current: orders go to Binance from the first.
 fn start(
     first: Option<String>,
     observed: Observed,
     rest: Option<String>,
 ) -> (Result<LiveQueue, BoxError>, Binance) {
-    start_watched(first, observed, rest, WATCHDOG)
+    let (queue, binance) = start_watched(first, observed, rest, WATCHDOG, common::always_current());
+    (queue.map(holding_nothing), binance)
 }
 
-/// [`start`], with the market data watched by `watchdog`.
+/// Its first event says Binance holds nothing: orders go there from the first candle.
+fn holding_nothing(mut queue: LiveQueue) -> LiveQueue {
+    let held = queue.next_event().unwrap();
+    assert!(
+        matches!(held.kind(), Kind::Held(_, Position::Flat)),
+        "{held:?}"
+    );
+    queue
+}
+
+/// [`started`], judging candles as Binance's 1-second ones are: [`candle_at`]'s are days old,
+/// so orders go to the simulator.
+fn started_behind(rest: Option<String>) -> (LiveQueue, Binance) {
+    started_judging(rest, feed::LIMITS)
+}
+
+/// [`started_behind`], judging candles by `limits`.
+fn started_judging(rest: Option<String>, limits: Limits) -> (LiveQueue, Binance) {
+    let liveness = Liveness::new(Defaults, limits, jiff::Timestamp::now());
+    let (queue, binance) = start_watched(
+        Some(candle_at(0)),
+        Observed::default(),
+        rest,
+        WATCHDOG,
+        liveness,
+    );
+    (queue.unwrap(), binance)
+}
+
+/// A candle with trades that closed just now: current.
+fn current_trade() -> String {
+    trade_at(just_closed())
+}
+
+/// The [`candle_at`] second of the candle that closed last, by the wall clock.
+fn just_closed() -> i64 {
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    (now_ms - T0 / 1_000_000) / 1000 - 1
+}
+
+/// [`start`], with the market data watched by `watchdog` and orders sent where `liveness` says.
 fn start_watched(
     first: Option<String>,
     observed: Observed,
     rest: Option<String>,
     watchdog: Watchdog,
+    liveness: Liveness<Defaults>,
 ) -> (Result<LiveQueue, BoxError>, Binance) {
     let runtime = Runtime::new().unwrap();
     let mut server = runtime.block_on(Server::start());
@@ -144,6 +188,7 @@ fn start_watched(
         PATIENT,
         observed,
         None,
+        liveness,
     );
     let (server, market, user) = binance.join().unwrap();
     let binance = Binance {
@@ -205,6 +250,7 @@ fn losing_the_feed_before_the_start_fails_it() {
         PATIENT,
         Observed::default(),
         None,
+        common::always_current(),
     );
     let Err(error) = started else {
         panic!("started without market data")
@@ -265,6 +311,7 @@ fn the_start_waits_for_the_user_data_stream() {
         hasty,
         Observed::default(),
         None,
+        common::always_current(),
     );
     let _binance = candles.join().unwrap();
     let Err(error) = started else {
@@ -525,9 +572,14 @@ fn market_data_down_is_an_error_and_back_is_for_the_notifications() {
         down_after: Duration::from_millis(1500),
         ..WATCHDOG
     };
-    let (queue, mut binance) =
-        start_watched(Some(candle_at(0)), Observed::default(), None, watchdog);
-    let mut queue = queue.unwrap();
+    let (queue, mut binance) = start_watched(
+        Some(candle_at(0)),
+        Observed::default(),
+        None,
+        watchdog,
+        common::always_current(),
+    );
+    let mut queue = holding_nothing(queue.unwrap());
     let runtime = Runtime::new().unwrap();
     let server = std::thread::spawn(move || {
         runtime.block_on(async {
@@ -552,4 +604,176 @@ fn market_data_down_is_an_error_and_back_is_for_the_notifications() {
             "INFO notification: market data back after 2s",
         ]
     );
+}
+
+/// Counts the orders placed on Binance; answers each with an ack.
+fn counting_rest() -> (Runtime, Rest, Arc<AtomicUsize>) {
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&posts);
+    let runtime = Runtime::new().unwrap();
+    let rest = runtime.block_on(Rest::start(move |request| {
+        if request.method == "POST" {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+        Answer::Json(200, include_str!("fixtures/demo-ack.json").to_string())
+    }));
+    (runtime, rest, posts)
+}
+
+fn buy(queue: &mut LiveQueue) -> oms::OrderId {
+    let quantity = NonZeroQuantity::new("0.0001".parse().unwrap()).unwrap();
+    let order = OrderBuilder::new(instruments::btc_usdt().instrument, Side::Buy, quantity)
+        .verify()
+        .unwrap()
+        .build();
+    let id = order.order_id();
+    queue.submit(Request::SendOrder(order));
+    id
+}
+
+fn next_kind(queue: &mut LiveQueue) -> (i64, String) {
+    let event = queue.next_event().unwrap();
+    let kind = match event.kind() {
+        Kind::MarketData(_) => "candle".to_string(),
+        Kind::Exec(ExecEvent::Ack(_)) => "ack".to_string(),
+        Kind::Exec(ExecEvent::Fill(fill)) => format!("fill @ {}", fill.price()),
+        Kind::Held(_, position) => format!("Binance holds {position}"),
+        other => format!("{other:?}"),
+    };
+    (event.ts(), kind)
+}
+
+/// Candles days old: an order goes to the simulator, as in a backtest. It's acked 150 ms
+/// after it was sent and fills at the next candle's open; Binance never sees it.
+#[test]
+fn behind_orders_go_to_the_simulator() {
+    let (_runtime, rest, posts) = counting_rest();
+    let (mut queue, binance) = started_behind(Some(rest.url.clone()));
+    binance.market.send(Command::Send(trade_at(1)));
+    assert_eq!(next_kind(&mut queue), (T0 + SEC, "candle".to_string()));
+    buy(&mut queue);
+    assert_eq!(
+        next_kind(&mut queue),
+        (T0 + SEC + 150_000_000, "ack".to_string())
+    );
+    binance.market.send(Command::Send(trade_at(2)));
+    assert_eq!(next_kind(&mut queue), (T0 + 2 * SEC, "candle".to_string()));
+    assert_eq!(
+        next_kind(&mut queue),
+        (T0 + 2 * SEC + 150_000_000, "fill @ 60760.01".to_string())
+    );
+    std::thread::sleep(A_WHILE);
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+}
+
+/// A current candle comes while the simulator still owes a fill: orders go to Binance only
+/// after it, and then Binance holds what it really holds, nothing; the next order goes there.
+#[test]
+fn orders_go_to_binance_once_the_simulator_owes_nothing() {
+    let (_runtime, rest, posts) = counting_rest();
+    let (mut queue, binance) = started_behind(Some(rest.url.clone()));
+    binance.market.send(Command::Send(trade_at(1)));
+    next_kind(&mut queue);
+    buy(&mut queue);
+    assert_eq!(next_kind(&mut queue).1, "ack");
+
+    let lines = log_lines::with_targets(|| {
+        binance.market.send(Command::Send(current_trade()));
+        let kinds: Vec<String> = (0..3).map(|_| next_kind(&mut queue).1).collect();
+        assert_eq!(kinds, ["candle", "fill @ 60760.01", "Binance holds 0"]);
+    });
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("orders go")).collect();
+    assert_eq!(ours, ["INFO notification: current: orders go to Binance"]);
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    buy(&mut queue);
+    let deadline = Instant::now() + SOON;
+    while posts.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+}
+
+/// On Binance, the queue reads the next candle 3.5 s after it closed, later than 2 s: behind,
+/// an error, and the next order goes to the simulator. Pings keep the connection meanwhile.
+#[test]
+fn falling_behind_sends_orders_to_the_simulator_again() {
+    let (_runtime, rest, posts) = counting_rest();
+    let limits = Limits {
+        current_within: Duration::from_secs(2),
+        behind_after: Duration::from_secs(2),
+        ..feed::LIMITS
+    };
+    let (mut queue, binance) = started_judging(Some(rest.url.clone()), limits);
+    let second = just_closed();
+    binance.market.send(Command::Send(trade_at(second)));
+    assert_eq!(next_kind(&mut queue).1, "Binance holds 0");
+    assert_eq!(next_kind(&mut queue).1, "candle");
+
+    binance.market.send(Command::Send(trade_at(second + 1)));
+    for _ in 0..7 {
+        std::thread::sleep(Duration::from_millis(500));
+        binance.market.send(Command::Ping);
+    }
+    let lines = log_lines::with_targets(|| {
+        assert_eq!(next_kind(&mut queue).1, "candle");
+    });
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("orders go")).collect();
+    assert_eq!(
+        ours,
+        ["ERROR binance_example::live: behind: orders go to the simulator"]
+    );
+    buy(&mut queue);
+    assert_eq!(next_kind(&mut queue).1, "ack");
+    std::thread::sleep(A_WHILE);
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+}
+
+/// What Binance holds is what our fills there add up to: a buy filled on Binance, then behind,
+/// then current again, and Binance holds the buy.
+#[test]
+fn binance_holds_what_our_fills_there_add_up_to() {
+    let (_runtime, rest, _posts) = counting_rest();
+    let limits = Limits {
+        current_within: Duration::from_secs(2),
+        behind_after: Duration::from_secs(2),
+        ..feed::LIMITS
+    };
+    let (mut queue, binance) = started_judging(Some(rest.url.clone()), limits);
+    let second = just_closed();
+    binance.market.send(Command::Send(trade_at(second)));
+    assert_eq!(next_kind(&mut queue).1, "Binance holds 0");
+    assert_eq!(next_kind(&mut queue).1, "candle");
+    let id = buy(&mut queue);
+    for message in recorded_buy(&id.to_string()) {
+        binance.user.send(Command::Send(message));
+    }
+    assert_eq!(next_kind(&mut queue).1, "ack");
+    assert_eq!(next_kind(&mut queue).1, "fill @ 58430.87");
+
+    binance.market.send(Command::Send(trade_at(second + 1)));
+    for _ in 0..7 {
+        std::thread::sleep(Duration::from_millis(500));
+        binance.market.send(Command::Ping);
+    }
+    assert_eq!(next_kind(&mut queue).1, "candle");
+    binance.market.send(Command::Send(current_trade()));
+    assert_eq!(next_kind(&mut queue).1, "Binance holds 0.0001");
+}
+
+/// Simulated, a timer counts from the last event's time, not the wall clock: it comes due at
+/// once, at that time plus its duration.
+#[test]
+fn a_timer_started_while_simulating_counts_from_the_last_event() {
+    let (mut queue, binance) = started_behind(None);
+    binance.market.send(Command::Send(trade_at(1)));
+    next_kind(&mut queue);
+    let started = Instant::now();
+    start_timer(&mut queue, 1, 500);
+    let (out, at) = timer(&mut queue, 1);
+    assert!(
+        out - started < Duration::from_millis(300),
+        "{:?}",
+        out - started
+    );
+    assert_eq!(at, T0 + SEC + 500_000_000);
 }

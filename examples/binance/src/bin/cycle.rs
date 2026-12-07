@@ -33,6 +33,7 @@ use binance_example::strategies::cycle::{Config, Cycle};
 use binance_example::{feed, user_feed};
 use engine::event::{Event, Kind};
 use engine::event_loop::run;
+use engine::liveness::{Defaults, Liveness};
 use engine::strategy::{Timers, Traded};
 use engine::telemetry::{self, SimClock};
 use foldhash::HashMap;
@@ -293,6 +294,7 @@ fn startup(name: &str, symbol: &str) -> Result<Started, BoxError> {
         user_feed::Watchdog::default(),
         observed,
         Some(journal),
+        Liveness::new(Defaults, feed::LIMITS, Timestamp::now()),
     )?;
     Ok(Started {
         listed: ours,
@@ -333,6 +335,7 @@ impl<S: Traded<Record>> Traded<Record> for Printed<S> {
             Kind::Exec(other) => format!("{other:?}"),
             Kind::FeedError(error) => format!("feed error: {error}"),
             Kind::Timer(timer) => format!("timer {timer:?}, held {held}, want {want}"),
+            Kind::Held(..) => format!("Binance says held {held}, want {want}"),
         };
         let at = Timestamp::from_nanosecond(event.ts().into())
             .expect("i64 nanoseconds are in range")

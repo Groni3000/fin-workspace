@@ -4,6 +4,8 @@
 
 mod common;
 
+mod held;
+
 mod market_executor;
 mod mkt_stp_lmt_executor;
 mod refuses_first_orders;

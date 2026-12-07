@@ -11,7 +11,7 @@ use super::config::Config;
 use super::state::State;
 
 /// Wants [`Config::quantity`] for [`Config::phase`], then nothing for as long, [`Config::cycles`]
-/// times. The first phase begins with the first event. Done once flat after the last.
+/// times. The first phase begins with the first candle. Done once flat after the last.
 pub struct Cycle {
     config: Config,
     state: State,
@@ -40,6 +40,9 @@ impl<R> Traded<R> for Cycle {
             phase,
         } = self.config;
         let begins = !self.state.started;
+        if begins && !matches!(event.kind(), Kind::MarketData(_)) {
+            return;
+        }
         let over = matches!(event.kind(), Kind::Timer(Timer::Strategy(PHASE_OVER)));
         self.state.started = true;
         if over {

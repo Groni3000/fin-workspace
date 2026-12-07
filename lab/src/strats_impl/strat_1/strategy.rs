@@ -175,6 +175,9 @@ impl<E: EndOfTrading> Strategy<E> {
             Kind::Timer(_) => {
                 // This strategy starts no timers.
             }
+            Kind::Held(..) => {
+                // Only a live queue sends it; this strategy runs in backtests.
+            }
         }
     }
 

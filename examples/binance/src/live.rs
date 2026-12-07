@@ -7,7 +7,8 @@
 //! timers aren't ordered with each other: an event older than the last one goes out at the last
 //! one's time.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::fmt::{self, Display};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -15,14 +16,21 @@ use std::time::Duration;
 use binance_sdk::spot::rest_api::RestApi;
 use binance_sdk::spot::websocket_api::WebsocketApiHandle;
 use binance_sdk::spot::websocket_streams::WebsocketStreamsHandle;
-use engine::event::{Event, EventSource, Kind};
+use engine::event::{Event, EventSource, Kind, Scheduled, Scheduler};
+use engine::executor::Executor as _;
+use engine::liveness::{Action, Liveness, OnFeed};
+use engine::sim::MarketExecutor;
 use engine::timers::Pending;
-use jiff::Timestamp;
+use foldhash::{HashMap, HashMapExt};
+use instrid::instruments::Instrument;
+use jiff::{SignedDuration, Timestamp};
 use mdata::ohlcv::Ohlcv;
 use mdata::{HasInstrument, HasLastPrice, HasTimestamp, HasVolume, Tagged};
-use oms::protocol::{Request, RequestSink};
+use oms::protocol::{ExecEvent, Request, RequestSink};
+use tradeprim::position::Position;
 use tradeprim::volume::Volume;
 
+use crate::backtest::LATENCY_NS;
 use crate::bridge::{self, Bridge};
 use crate::executor::{self, Executor, Out, Reply, ToVenue};
 use crate::feed::{self, FeedEvent};
@@ -91,13 +99,31 @@ impl Venue {
 ///   stream that follows our orders, the run can't go on.
 /// - What it answers a request with itself (a reject) waits behind what has already come in:
 ///   an OMS answering a reject with a new order mustn't keep the feeds waiting.
-/// - A timer comes due its duration after it was started, by the wall clock, and goes out
-///   once what has already come in is out.
+/// - Orders go where [`Liveness`] says: to Binance while candles are current, to a simulator
+///   ([`MarketExecutor`], as in a backtest) while they are behind. It starts behind. Each
+///   order's answers come from where it went. Orders go to Binance again only once the
+///   simulator owes nothing, and then a [`Kind::Held`] says what Binance holds: what the
+///   journal held at the start and our fills on Binance since.
+/// - A timer, and what the simulator schedules, go out at their time: before a candle that
+///   opened later, or once the wall clock is there.
 ///
 /// Dropping it stops the feeds.
-pub struct LiveQueue {
+pub struct LiveQueue<P = engine::liveness::Defaults> {
     bridge: Bridge<Incoming, ToVenue>,
     executor: Executor,
+    liveness: Liveness<P>,
+    /// Orders go to Binance; otherwise to `sim`.
+    to_binance: bool,
+    /// Binance's turn has come: orders go there once `sim` owes nothing.
+    switching: bool,
+    sim: MarketExecutor,
+    /// What `sim` has scheduled.
+    heap: BinaryHeap<Reverse<Scheduled<Tagged<Ohlcv>>>>,
+    seq: u64,
+    /// What Binance holds, as far as our fills there say.
+    held: HashMap<Instrument, Position>,
+    /// When `liveness` is next told the time, ns.
+    next_tick: i64,
     /// The last price of each instrument and the free BNB, for the RMS.
     observed: Observed,
     ready: VecDeque<(i64, Kind<Tagged<Ohlcv>>)>,
@@ -109,10 +135,11 @@ pub struct LiveQueue {
     now: i64,
 }
 
-impl LiveQueue {
+impl<P: OnFeed> LiveQueue<P> {
     /// Starts the feed of `symbol` (as Binance spells it, e.g. `BTCUSDT`), the account's user
     /// data feed and the executor, on a thread of their own. What the RMS needs of what they
-    /// bring goes into `observed`. With a `journal`, the executor keeps it.
+    /// bring goes into `observed`. With a `journal`, the executor keeps it, and what it holds
+    /// is what Binance holds at the start. `liveness` decides where orders go.
     ///
     /// Returns once the user data stream has subscribed and the first candle has come, empty or
     /// not: before that, an order couldn't be followed. Fails if a feed gives up first, after
@@ -124,6 +151,7 @@ impl LiveQueue {
         user: user_feed::Watchdog,
         observed: Observed,
         journal: Option<Journal>,
+        liveness: Liveness<P>,
     ) -> Result<Self, BoxError> {
         let Venue {
             streams,
@@ -139,9 +167,21 @@ impl LiveQueue {
                 executor::serve(&client, requests, &events, &resolve_at),
             );
         })?;
+        let mut held = HashMap::new();
+        for fill in journal.iter().flat_map(Journal::held) {
+            *held.entry(fill.instrument()).or_default() += fill.as_position();
+        }
         let mut queue = Self {
             bridge,
             executor: journal.map_or_else(Executor::new, Executor::with_journal),
+            liveness,
+            to_binance: false,
+            switching: false,
+            sim: MarketExecutor::new(LATENCY_NS, LATENCY_NS, LATENCY_NS, LATENCY_NS),
+            heap: BinaryHeap::new(),
+            seq: 0,
+            held,
+            next_tick: 0,
             observed,
             ready: VecDeque::new(),
             answers: VecDeque::new(),
@@ -199,6 +239,11 @@ impl LiveQueue {
     fn on_market(&mut self, event: FeedEvent) {
         match event {
             FeedEvent::Kline(k) => {
+                self.held.entry(k.candle.instrument()).or_default();
+                let close = k.close_time + SignedDuration::from_millis(1);
+                if let Some(action) = self.liveness.candle(close, Timestamp::now()) {
+                    self.on_action(action);
+                }
                 if k.candle.volume() == Volume::ZERO {
                     return;
                 }
@@ -233,6 +278,9 @@ impl LiveQueue {
     /// The executor's events go out next; its requests go to Binance.
     fn take(&mut self, out: Out) {
         for (ts, event) in out.events {
+            if let ExecEvent::Fill(fill) = &event {
+                *self.held.entry(fill.instrument()).or_default() += fill.as_position();
+            }
             self.ready.push_back((ts, Kind::Exec(event)));
         }
         for request in out.requests {
@@ -241,9 +289,60 @@ impl LiveQueue {
             }
         }
     }
+
+    fn on_action(&mut self, action: Action) {
+        match action {
+            Action::Trade => {
+                self.switching = true;
+                self.switch_when_owed_nothing();
+            }
+            Action::Simulate => {
+                self.switching = false;
+                if self.to_binance {
+                    self.to_binance = false;
+                    tracing::error!("behind: orders go to the simulator");
+                }
+            }
+            Action::Halt | Action::Stop(_) => tracing::error!("{action:?}"),
+        }
+    }
+
+    /// Orders go to Binance, if that's due and the simulator owes nothing.
+    fn switch_when_owed_nothing(&mut self) {
+        let owes = !self.heap.is_empty()
+            || !self.sim.pending_orders().is_empty()
+            || self.sim.working_orders().values().any(|w| !w.is_empty());
+        if !self.switching || owes {
+            return;
+        }
+        self.switching = false;
+        self.to_binance = true;
+        let mut held: Vec<_> = self.held.iter().map(|(i, p)| (*i, *p)).collect();
+        held.sort_by_key(|(i, _)| i.to_string());
+        for (instrument, position) in held.into_iter().rev() {
+            self.ready
+                .push_front((self.now, Kind::Held(instrument, position)));
+        }
+        tracing::info!(target: NOTIFY_TARGET, "current: orders go to Binance");
+    }
+
+    /// The time `liveness` goes by, once a second.
+    fn tick(&mut self, wall: i64) {
+        if wall < self.next_tick {
+            return;
+        }
+        self.next_tick = wall + TICK_NS;
+        let at = Timestamp::from_nanosecond(wall.into()).expect("i64 nanoseconds are in range");
+        if let Some(action) = self.liveness.tick(at) {
+            self.on_action(action);
+        }
+    }
 }
 
-impl EventSource for LiveQueue {
+/// How often [`Liveness`] is told the time: the silence it notices is up to this late.
+const TICK_NS: i64 = 1_000_000_000;
+
+impl<P: OnFeed> EventSource for LiveQueue<P> {
     type Record = Tagged<Ohlcv>;
 
     /// Blocks until there is something for the engine. `None` if the bridge thread has ended
@@ -255,41 +354,75 @@ impl EventSource for LiveQueue {
                     self.on_incoming(incoming);
                 }
             }
-            let next = self
-                .ready
-                .pop_front()
-                .or_else(|| {
-                    let (at, timer) = self.timers.pop_due(wall())?;
-                    Some((at, Kind::Timer(timer)))
-                })
-                .or_else(|| self.answers.pop_front());
-            if let Some((ts, kind)) = next {
+            let wall = wall();
+            self.tick(wall);
+            if let Some((ts, kind)) = self.next_ready(wall) {
                 self.now = self.now.max(ts);
-                return Some(Event::new(self.now, kind));
+                let event = Event::new(self.now, kind);
+                let mut scheduler = Scheduler::new(&mut self.heap, &mut self.seq);
+                self.sim.on_event(&event, &mut scheduler);
+                self.switch_when_owed_nothing();
+                return Some(event);
             }
-            let incoming = match self.timers.next_due() {
-                None => self.bridge.recv().ok()?,
-                Some(due) => {
-                    let wait = u64::try_from(due - wall()).unwrap_or(0);
-                    match self.bridge.recv_timeout(Duration::from_nanos(wait)) {
-                        Ok(incoming) => incoming,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => return None,
-                    }
-                }
-            };
-            self.on_incoming(incoming);
+            let due = [
+                self.timers.next_due(),
+                self.heap.peek().map(|next| next.0.event().ts()),
+                Some(self.next_tick),
+            ];
+            let first = due.into_iter().flatten().min().expect("the next tick");
+            let wait = u64::try_from(first - wall).unwrap_or(0);
+            match self.bridge.recv_timeout(Duration::from_nanos(wait)) {
+                Ok(incoming) => self.on_incoming(incoming),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
         }
     }
 }
 
-/// Orders go to Binance at once; what becomes of them comes back through
-/// [`LiveQueue::next_event`]. Timers stay here.
-impl RequestSink for LiveQueue {
+impl<P> LiveQueue<P> {
+    /// What goes out next. A timer or what the simulator scheduled goes before what came in, if
+    /// it's earlier; otherwise once the wall clock is there. The executor's answers go last.
+    fn next_ready(&mut self, wall: i64) -> Option<(i64, Kind<Tagged<Ohlcv>>)> {
+        let by = self.ready.front().map_or(wall, |(ts, _)| *ts);
+        let timer = self.timers.next_due().filter(|due| *due <= by);
+        let scheduled = self
+            .heap
+            .peek()
+            .map(|next| next.0.event().ts())
+            .filter(|ts| *ts <= by);
+        match (timer, scheduled) {
+            (Some(due), Some(ts)) if due < ts => self.pop_timer(due),
+            (_, Some(_)) => {
+                let event = self.heap.pop().expect("just peeked").0.as_event();
+                Some((event.ts(), event.into_kind()))
+            }
+            (Some(due), None) => self.pop_timer(due),
+            (None, None) => self.ready.pop_front().or_else(|| self.answers.pop_front()),
+        }
+    }
+
+    fn pop_timer(&mut self, due: i64) -> Option<(i64, Kind<Tagged<Ohlcv>>)> {
+        let (at, timer) = self.timers.pop_due(due)?;
+        Some((at, Kind::Timer(timer)))
+    }
+}
+
+/// Orders go to Binance at once, or to the simulator, as [`Liveness`] says; what becomes of
+/// them comes back through [`LiveQueue::next_event`]. Timers stay here, counted from the wall clock while orders go to Binance, from the last
+/// event's time while they go to the simulator.
+impl<P: OnFeed> RequestSink for LiveQueue<P> {
     fn submit(&mut self, req: Request) {
         if let Request::StartTimer(timer, after) = req {
+            // Simulated, the run goes by the events' time; on Binance, by the wall clock.
+            let from = if self.to_binance { wall() } else { self.now };
             let after = i64::try_from(after.as_nanos()).unwrap_or(i64::MAX);
-            self.timers.start(timer, wall().saturating_add(after));
+            self.timers.start(timer, from.saturating_add(after));
+            return;
+        }
+        if !self.to_binance {
+            let mut scheduler = Scheduler::new(&mut self.heap, &mut self.seq);
+            self.sim.on_request(self.now, req, &mut scheduler);
             return;
         }
         let mut out = Out::default();

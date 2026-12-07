@@ -26,6 +26,12 @@ impl Portfolio {
         self.fills.push(fill);
     }
 
+    /// Holds `position` of `instrument` from now on, whatever the fills so far add up to. The
+    /// fills stay as they were.
+    pub fn set_position(&mut self, instrument: Instrument, position: Position) {
+        self.positions.insert(instrument, position);
+    }
+
     pub fn push_order(&mut self, order: Order<Terminated>) {
         self.orders_idx.insert(order.order_id(), self.orders.len());
         self.orders.push(order);

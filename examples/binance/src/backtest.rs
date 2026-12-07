@@ -22,7 +22,7 @@ use crate::orders::BoxError;
 pub type Record = Tagged<Ohlcv>;
 
 /// From sending an order to Binance's answer, about what demo takes (100–200 ms).
-const LATENCY_NS: u64 = 150_000_000;
+pub const LATENCY_NS: u64 = 150_000_000;
 
 /// The candles of a recording as the live queue hands them out: those without trades skipped,
 /// repeats dropped. Lines other than candles (the connection opening, pings, replies) are

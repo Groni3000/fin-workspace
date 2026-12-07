@@ -17,6 +17,7 @@ use binance_example::rms::Observed;
 use binance_example::user_feed;
 use engine::event::{Event, Kind};
 use engine::event_loop::run;
+use engine::liveness::{Defaults, Liveness};
 use engine::strategy::{Timers, Traded};
 use engine::telemetry::{self, SimClock};
 use foldhash::HashMap;
@@ -65,6 +66,7 @@ fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         user_feed::Watchdog::default(),
         Observed::default(),
         None,
+        Liveness::new(Defaults, feed::LIMITS, Timestamp::now()),
     )?;
     run(
         &mut queue,
@@ -108,6 +110,7 @@ impl Traded<Tagged<Ohlcv>> for Watcher {
             Kind::FeedError(e) => println!("{at}  feed error: {e}  ({after})"),
             Kind::Exec(e) => println!("{at}  {e:?}  ({after})"),
             Kind::Timer(t) => println!("{at}  timer {t:?}  ({after})"),
+            Kind::Held(i, p) => println!("{at}  held {p} {i}  ({after})"),
         }
     }
 

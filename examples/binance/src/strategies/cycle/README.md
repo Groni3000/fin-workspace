@@ -15,7 +15,7 @@ buy QTY → 5 s pass → sell QTY → 5 s pass
 That's one cycle. It repeats `cycles` times (3 by default), then the run ends.
 
 - `QTY` is `quantity`; 5 s is `phase`, which the bin sets to 5 s. Each phase ends on a timer.
-- The first phase begins with the first event: in the bin, the first candle with trades.
+- The first phase begins with the first candle: in the bin, the first with trades.
 - All orders are market orders, so you see each one sent, acked and filled.
 
 ## Layout

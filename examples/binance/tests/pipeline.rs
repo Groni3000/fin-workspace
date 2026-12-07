@@ -119,6 +119,8 @@ fn a_round_trip() {
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "00:00:00.000  INFO current: orders go to Binance",
+            "00:00:00.000  Binance holds 0",
             "23:37:13.000  candle, held 0, want 0.0001",
             "23:37:13.000  send Market Buy 0.0001",
             "23:37:14.141  ack",
@@ -162,6 +164,8 @@ fn an_order_binance_refuses() {
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "00:00:00.000  INFO current: orders go to Binance",
+            "00:00:00.000  Binance holds 0",
             "23:37:12.000  candle, held 0, want 0.0001",
             "23:37:12.000  send Market Buy 0.0001",
             "23:37:12.000  WARN reject",
@@ -205,6 +209,8 @@ fn an_order_that_timed_out_and_was_filled() {
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "00:00:00.000  INFO current: orders go to Binance",
+            "00:00:00.000  Binance holds 0",
             "02:04:35.000  candle, held 0, want 0.0001",
             "02:04:35.000  send Market Buy 0.0001",
             "02:04:35.000  ERROR placed or not: looking it up",
@@ -247,6 +253,8 @@ fn the_stream_drops_mid_order() {
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "00:00:00.000  INFO current: orders go to Binance",
+            "00:00:00.000  Binance holds 0",
             "02:04:35.000  candle, held 0, want 0.0001",
             "02:04:35.000  send Market Buy 0.0001",
             "02:04:36.300  ack",
@@ -294,6 +302,8 @@ fn buys_stop_while_bnb_is_low() {
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "00:00:00.000  INFO current: orders go to Binance",
+            "00:00:00.000  Binance holds 0",
             "23:37:13.000  candle, held 0, want 0.0001",
             "23:37:13.000  send Market Buy 0.0001",
             "23:37:14.141  ack",
@@ -346,6 +356,8 @@ fn what_binance_rms_lets_through() {
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "00:00:00.000  INFO current: orders go to Binance",
+            "00:00:00.000  Binance holds 0",
             "23:37:13.000  candle, held 0, want 0.000105",
             "23:37:13.000  send Market Buy 0.0001",
             "23:37:14.141  ack",
@@ -388,6 +400,8 @@ fn the_cycle_strategy() {
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "00:00:00.000  INFO current: orders go to Binance",
+            "00:00:00.000  Binance holds 0",
             "23:37:13.000  candle, held 0, want 0.0001",
             "23:37:13.000  StartTimer(Strategy(0), 500ms)",
             "23:37:13.000  send Market Buy 0.0001",
@@ -435,6 +449,8 @@ fn the_cycle_strategy_restarted_while_holding() {
         trace,
         [
             "00:00:00.000  INFO user data stream subscribed, orders go out",
+            "00:00:00.000  INFO current: orders go to Binance",
+            "00:00:00.000  Binance holds 0.0001",
             "23:37:13.000  candle, held 0.0001, want 0.0001",
             "23:37:13.000  StartTimer(Strategy(0), 500ms)",
             "(wall clock)  timer Strategy(0), held 0.0001, want 0",
@@ -555,6 +571,7 @@ fn traced<S: Traded<Record>>(
             USER,
             observed,
             journal,
+            common::always_current(),
         )
         .unwrap();
         let mut queue = Recorder { inner: live };
@@ -813,6 +830,7 @@ impl<S: Traded<Record>> Traded<Record> for Logged<S> {
             Kind::Exec(ExecEvent::Expired(..)) => "expired".to_string(),
             Kind::FeedError(error) => format!("feed error: {error}"),
             Kind::Timer(timer) => format!("timer {timer:?}, held {held}, want {want}"),
+            Kind::Held(..) => format!("Binance holds {held}"),
             other => format!("{other:?}"),
         };
         tracing::info!(target: TRACE, "{what}");

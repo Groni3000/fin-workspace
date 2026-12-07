@@ -237,7 +237,7 @@ impl Executor for MarketExecutor {
                 ExecEvent::CancelResponse(order_id, ok) => self.on_cancel(order_id, ok),
                 ExecEvent::Expired(_instrument, order_id) => self.on_expire(order_id),
             },
-            Kind::FeedError(_) | Kind::Timer(_) => {}
+            Kind::FeedError(_) | Kind::Timer(_) | Kind::Held(..) => {}
         }
     }
     fn on_request<M>(

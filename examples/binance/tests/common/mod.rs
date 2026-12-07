@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use engine::liveness::{Defaults, Limits, Liveness};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -60,6 +61,19 @@ pub fn trade_at(s: i64) -> String {
 }
 
 /// Long enough for anything that happens on localhost.
+/// Every candle current and nothing ever silent: the recorded candles are days old, and
+/// orders go to Binance from the first.
+#[allow(dead_code)]
+pub fn always_current() -> Liveness<Defaults> {
+    let never = Limits {
+        current_within: Duration::MAX,
+        behind_after: Duration::MAX,
+        silent_after: Duration::MAX,
+        give_up_after: Duration::MAX,
+    };
+    Liveness::new(Defaults, never, jiff::Timestamp::now())
+}
+
 pub const SOON: Duration = Duration::from_secs(2);
 /// How long to wait before concluding that something doesn't happen.
 pub const A_WHILE: Duration = Duration::from_millis(700);
