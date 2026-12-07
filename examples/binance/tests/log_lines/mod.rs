@@ -15,17 +15,23 @@ use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 pub fn lines(f: impl FnOnce()) -> Vec<String> {
-    captured(f, false)
+    captured(f, false, false)
 }
 
 /// As `LEVEL message (name=value, …)`.
 pub fn with_fields(f: impl FnOnce()) -> Vec<String> {
-    captured(f, true)
+    captured(f, true, false)
 }
 
-fn captured(f: impl FnOnce(), fields: bool) -> Vec<String> {
+/// As `LEVEL target: message`.
+pub fn with_targets(f: impl FnOnce()) -> Vec<String> {
+    captured(f, false, true)
+}
+
+fn captured(f: impl FnOnce(), fields: bool, targets: bool) -> Vec<String> {
     let lines = Lines {
         fields,
+        targets,
         ..Lines::default()
     };
     let subscriber = tracing_subscriber::registry().with(lines.clone());
@@ -37,13 +43,19 @@ fn captured(f: impl FnOnce(), fields: bool) -> Vec<String> {
 struct Lines {
     lines: Arc<Mutex<Vec<String>>>,
     fields: bool,
+    targets: bool,
 }
 
 impl<S: Subscriber> Layer<S> for Lines {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let mut message = Message::default();
         event.record(&mut message);
-        let mut line = format!("{} {}", event.metadata().level(), message.text);
+        let meta = event.metadata();
+        let mut line = if self.targets {
+            format!("{} {}: {}", meta.level(), meta.target(), message.text)
+        } else {
+            format!("{} {}", meta.level(), message.text)
+        };
         if self.fields && !message.fields.is_empty() {
             line = format!("{line} ({})", message.fields.join(", "));
         }

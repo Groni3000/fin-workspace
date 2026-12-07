@@ -22,6 +22,7 @@ const QUICK: Watchdog = Watchdog {
     backoff_min: Duration::from_millis(50),
     backoff_max: Duration::from_millis(200),
     give_up: Duration::from_secs(60),
+    down_after: Duration::from_secs(60),
 };
 
 const fn ms(n: u64) -> Duration {
@@ -341,5 +342,43 @@ async fn a_passed_check_restarts_the_blind_time() {
         feed.next_reconnect().await,
         (Reason::Dropped(RESET.to_string()), ms(50))
     );
+    feed.stop().await;
+}
+
+/// Not subscribed for `down_after`: `Down` once, however many attempts fail after it; `Back`
+/// just before the next `Subscribed`.
+#[tokio::test(flavor = "current_thread")]
+async fn down_once_then_back_with_the_next_subscription() {
+    let watchdog = Watchdog {
+        down_after: ms(500),
+        ..QUICK
+    };
+    let mut server = Server::start().await;
+    let mut feed = Feed::start(server.url.clone(), watchdog);
+    let first = subscribed(&mut server, &mut feed).await;
+    // Refused for about 1.2 s: waits of 50, 100, 200 ms and then 200 ms each.
+    server.refuse_subscriptions(7);
+    first.send(Command::Drop);
+
+    let mut seen = Vec::new();
+    loop {
+        match feed.next_event().await {
+            UserEvent::Reconnecting { .. } => seen.push("reconnecting".to_string()),
+            UserEvent::Down { blind } => {
+                assert!(blind >= ms(500) && blind < ms(1000), "{blind:?}");
+                seen.push("down".to_string());
+            }
+            UserEvent::Back { after } => {
+                assert!(after >= ms(1000), "{after:?}");
+                seen.push("back".to_string());
+            }
+            UserEvent::Subscribed => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(seen.iter().filter(|e| *e == "down").count(), 1, "{seen:?}");
+    assert_eq!(seen.last().map(String::as_str), Some("back"), "{seen:?}");
+    let down = seen.iter().position(|e| e == "down").unwrap();
+    assert!(down >= 3 && down < seen.len() - 2, "{seen:?}");
     feed.stop().await;
 }

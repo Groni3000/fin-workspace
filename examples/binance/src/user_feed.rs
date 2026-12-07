@@ -37,6 +37,9 @@ pub struct Watchdog {
     /// Not known to be subscribed for this long: the feed ends with [`UserEvent::Lost`].
     /// Checked as each attempt ends.
     pub give_up: Duration,
+    /// Not known to be subscribed for this long: [`UserEvent::Down`], once; [`UserEvent::Back`]
+    /// with the next subscription. Checked as each attempt ends.
+    pub down_after: Duration,
 }
 
 impl Default for Watchdog {
@@ -46,6 +49,7 @@ impl Default for Watchdog {
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
             give_up: Duration::from_secs(10 * 60),
+            down_after: Duration::from_secs(30),
         }
     }
 }
@@ -64,6 +68,15 @@ pub enum UserEvent {
     /// The connection is being replaced; the next one is made `after` this long.
     Reconnecting {
         reason: Reason,
+        after: Duration,
+    },
+    /// Not known to be subscribed for [`Watchdog::down_after`]: sent once, before the reconnect.
+    Down {
+        blind: Duration,
+    },
+    /// Subscribed again after [`UserEvent::Down`], just before [`UserEvent::Subscribed`]; `after`
+    /// this long without.
+    Back {
         after: Duration,
     },
     /// Not known to be subscribed for [`Watchdog::give_up`]; the feed has ended. The last
@@ -117,6 +130,7 @@ pub async fn run<T: From<UserEvent>>(
     let mut stop = pin!(stop);
     let mut backoff = watchdog.backoff_min;
     let mut alive = Instant::now();
+    let mut down = false;
     loop {
         let connected = tokio::select! {
             connected = connect(api, watchdog.check_every) => connected,
@@ -125,6 +139,13 @@ pub async fn run<T: From<UserEvent>>(
         let reason = match connected {
             Err(reason) => reason,
             Ok((connection, mut sdk_events)) => {
+                if down {
+                    down = false;
+                    let after = alive.elapsed();
+                    if events.send(UserEvent::Back { after }.into()).is_err() {
+                        return;
+                    }
+                }
                 alive = Instant::now();
                 backoff = watchdog.backoff_min;
                 let ended = match events.send(UserEvent::Subscribed.into()) {
@@ -148,6 +169,12 @@ pub async fn run<T: From<UserEvent>>(
         if blind >= watchdog.give_up {
             let _ = events.send(UserEvent::Lost { blind, reason }.into());
             return;
+        }
+        if !down && blind >= watchdog.down_after {
+            down = true;
+            if events.send(UserEvent::Down { blind }.into()).is_err() {
+                return;
+            }
         }
         let after = backoff;
         backoff = (backoff * 2).min(watchdog.backoff_max);

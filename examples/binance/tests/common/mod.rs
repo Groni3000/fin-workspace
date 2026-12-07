@@ -83,6 +83,8 @@ pub struct Connection {
 
 pub enum Command {
     Send(String),
+    /// A ping frame, as Binance sends about every 20 s.
+    Ping,
     Close(u16),
     /// Closes the TCP connection without a close frame.
     Drop,
@@ -130,6 +132,7 @@ impl Server {
                         tokio::select! {
                             command = commands_rx.recv() => match command {
                                 Some(Command::Send(text)) => { let _ = sink.send(Message::text(text)).await; }
+                                Some(Command::Ping) => { let _ = sink.send(Message::Ping(Vec::new().into())).await; }
                                 Some(Command::Close(code)) => {
                                     let frame = CloseFrame { code: code.into(), reason: "".into() };
                                     let _ = sink.send(Message::Close(Some(frame))).await;

@@ -59,6 +59,7 @@ const MARKET: feed::Watchdog = feed::Watchdog {
     backoff_min: Duration::from_millis(50),
     backoff_max: Duration::from_millis(200),
     give_up: Duration::from_secs(6),
+    down_after: Duration::from_secs(6),
 };
 
 const USER: user_feed::Watchdog = user_feed::Watchdog {
@@ -66,6 +67,7 @@ const USER: user_feed::Watchdog = user_feed::Watchdog {
     backoff_min: Duration::from_millis(50),
     backoff_max: Duration::from_millis(200),
     give_up: Duration::from_secs(600),
+    down_after: Duration::from_secs(600),
 };
 
 /// An order whose placing got no answer is looked up this long after the answer.

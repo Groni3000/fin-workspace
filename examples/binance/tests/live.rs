@@ -1,6 +1,7 @@
 //! The live queue over the real feed and a local fake server.
 
 mod common;
+mod log_lines;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -35,6 +36,7 @@ const WATCHDOG: Watchdog = Watchdog {
     backoff_min: Duration::from_millis(50),
     backoff_max: Duration::from_millis(200),
     give_up: Duration::from_secs(3),
+    down_after: Duration::from_secs(3),
 };
 
 /// Never gives up within a test.
@@ -43,6 +45,7 @@ const PATIENT: user_feed::Watchdog = user_feed::Watchdog {
     backoff_min: Duration::from_millis(50),
     backoff_max: Duration::from_millis(200),
     give_up: Duration::from_secs(600),
+    down_after: Duration::from_secs(600),
 };
 
 /// 2026-11-26T01:46:05Z, [`candle_at`]'s zero, in ns.
@@ -99,6 +102,16 @@ fn start(
     observed: Observed,
     rest: Option<String>,
 ) -> (Result<LiveQueue, BoxError>, Binance) {
+    start_watched(first, observed, rest, WATCHDOG)
+}
+
+/// [`start`], with the market data watched by `watchdog`.
+fn start_watched(
+    first: Option<String>,
+    observed: Observed,
+    rest: Option<String>,
+    watchdog: Watchdog,
+) -> (Result<LiveQueue, BoxError>, Binance) {
     let runtime = Runtime::new().unwrap();
     let mut server = runtime.block_on(Server::start());
     let url = server.url.clone();
@@ -127,7 +140,7 @@ fn start(
     let queue = LiveQueue::start(
         venue(url.clone(), url, rest),
         "BTCUSDT".to_string(),
-        WATCHDOG,
+        watchdog,
         PATIENT,
         observed,
         None,
@@ -502,4 +515,41 @@ fn candles_come_out_while_a_timer_is_pending() {
     let event = queue.next_event().unwrap();
     assert!(matches!(event.kind(), Kind::MarketData(_)), "{event:?}");
     assert_eq!(event.ts(), at);
+}
+
+/// Market data down is an error; back is for the notifications. Down after 1.5 s without a
+/// candle: checked as the second silent connection is given up, about 2 s in.
+#[test]
+fn market_data_down_is_an_error_and_back_is_for_the_notifications() {
+    let watchdog = Watchdog {
+        down_after: Duration::from_millis(1500),
+        ..WATCHDOG
+    };
+    let (queue, mut binance) =
+        start_watched(Some(candle_at(0)), Observed::default(), None, watchdog);
+    let mut queue = queue.unwrap();
+    let runtime = Runtime::new().unwrap();
+    let server = std::thread::spawn(move || {
+        runtime.block_on(async {
+            // Kept open: a connection dropped by the server would be the SDK's to reconnect.
+            let second = binance.server.next_connection().await;
+            let mut third = binance.server.next_connection().await;
+            third.next_received().await;
+            third.send(Command::Send(trade_at(3)));
+            (binance, second, third)
+        })
+    });
+    let lines = log_lines::with_targets(|| {
+        let event = queue.next_event().expect("the candle after the silence");
+        assert!(matches!(event.kind(), Kind::MarketData(_)), "{event:?}");
+    });
+    let _kept = server.join().unwrap();
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("market data")).collect();
+    assert_eq!(
+        ours,
+        [
+            "ERROR binance_example::live: market data down: no candle for 2s",
+            "INFO notification: market data back after 2s",
+        ]
+    );
 }

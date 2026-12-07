@@ -13,6 +13,9 @@ use tracing_subscriber::layer::{Context, Layer};
 
 use crate::orders::BoxError;
 
+/// The target of a line sent whatever its level, like a feed being back.
+pub const NOTIFY_TARGET: &str = "notification";
+
 /// Telegram's limit on a message is 4096 characters; this leaves room for the last line.
 const MAX_TEXT: usize = 3900;
 /// Lines waiting to be sent at most; the ones after are counted, not kept.
@@ -72,7 +75,7 @@ impl Telegram {
     }
 }
 
-/// A [`Layer`] that hands every ERROR line to a thread sending them to Telegram, under the bot's
+/// A [`Layer`] that hands every ERROR line, and every line for [`NOTIFY_TARGET`], to a thread sending them to Telegram, under the bot's
 /// name. Each line starts with who logged it: the last part of its module, as `[rms]`. Lines that come while one message goes out wait and go together in the next, one
 /// message a second at most. Past 1000 waiting, lines are counted and the count is sent instead.
 pub struct Notifier {
@@ -136,12 +139,13 @@ impl Flush {
 
 impl<S: Subscriber> Layer<S> for Notifier {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        if *event.metadata().level() != Level::ERROR {
+        let meta = event.metadata();
+        if *meta.level() != Level::ERROR && meta.target() != NOTIFY_TARGET {
             return;
         }
         let mut line = Line::default();
         event.record(&mut line);
-        let module = event.metadata().module_path().unwrap_or_default();
+        let module = meta.module_path().unwrap_or_default();
         line.who = module.rsplit("::").next().unwrap_or_default().to_string();
         // Counted first: the thread may send it before `try_send` returns.
         self.counts.waiting.fetch_add(1, Ordering::AcqRel);

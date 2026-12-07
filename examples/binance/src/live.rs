@@ -27,6 +27,7 @@ use crate::bridge::{self, Bridge};
 use crate::executor::{self, Executor, Out, Reply, ToVenue};
 use crate::feed::{self, FeedEvent};
 use crate::journal::Journal;
+use crate::notify::NOTIFY_TARGET;
 use crate::orders::{self, BoxError};
 use crate::profile::Profile;
 use crate::rms::Observed;
@@ -84,7 +85,8 @@ impl Venue {
 ///
 /// - Candles without trades are skipped: they repeat the last price.
 /// - A message that doesn't parse is a [`Kind::FeedError`] at the current time.
-/// - Gaps and reconnects are logged, nothing more.
+/// - Gaps and reconnects are logged, nothing more. Market data down for the watchdog's
+///   `down_after` is an error, and its coming back a line for the notifications.
 /// - [`FeedEvent::Lost`] and [`UserEvent::Lost`] panic: without market data, or without the
 ///   stream that follows our orders, the run can't go on.
 /// - What it answers a request with itself (a reject) waits behind what has already come in:
@@ -215,6 +217,12 @@ impl LiveQueue {
             }
             FeedEvent::Reconnecting { reason, after } => {
                 tracing::warn!(%reason, after = ?after, "reconnecting");
+            }
+            FeedEvent::Down { blind } => {
+                tracing::error!("market data down: no candle for {}s", blind.as_secs());
+            }
+            FeedEvent::Back { after } => {
+                tracing::info!(target: NOTIFY_TARGET, "market data back after {}s", after.as_secs());
             }
             FeedEvent::Lost { blind, reason } => {
                 panic!("market data lost: no candle for {blind:?}; the last attempt: {reason}")

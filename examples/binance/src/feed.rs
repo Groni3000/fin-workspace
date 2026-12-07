@@ -4,8 +4,9 @@
 //! the subscribed streams again. It does nothing about two cases, which [`run`] handles by
 //! replacing the connection:
 //!
-//! - silence: there's no read timeout, so a connection that dies quietly looks healthy. 1-second
-//!   candles arrive every second, empty seconds included, so a long enough silence means trouble;
+//! - silence: there's no read timeout, so a connection that dies quietly looks healthy. A sign of
+//!   life is a candle or Binance's ping (about every 20 s, whatever the candles' interval), so a
+//!   long enough silence means trouble;
 //! - giving up: after a normal close (and other codes it considers permanent) the SDK stays
 //!   disconnected for good.
 //!
@@ -44,8 +45,10 @@ const GAVE_UP: &str = "permanently failed";
 /// When to replace a connection, how long to wait between attempts, and when to stop trying.
 #[derive(Debug, Clone, Copy)]
 pub struct Watchdog {
-    /// No candle for this long: the connection is replaced. Longer than the SDK's own reconnect
-    /// (about 1.5 s) plus testnet's late candles (up to about 1.2 s).
+    /// No sign of life (a candle or a ping) for this long: the connection is replaced. Longer
+    /// than the SDK's own reconnect (about 1.5 s) plus testnet's late candles (up to about 1.2 s).
+    /// For 1-second candles, which come every second, empty ones too; with rarer candles, longer
+    /// than the 20 s between pings.
     pub silence: Duration,
     /// The wait before the first new connection. It doubles with each failure in a row and is
     /// back to this after a candle.
@@ -55,6 +58,9 @@ pub struct Watchdog {
     /// ends, so the end comes up to one wait and one attempt later: a connect gives up after
     /// 10 s, a silent connection after `silence` plus up to 5 s to disconnect.
     pub give_up: Duration,
+    /// No candle for this long: [`FeedEvent::Down`], once; [`FeedEvent::Back`] with the next
+    /// candle. Checked as each attempt ends, like `give_up`.
+    pub down_after: Duration,
 }
 
 impl Default for Watchdog {
@@ -64,6 +70,7 @@ impl Default for Watchdog {
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
             give_up: Duration::from_secs(10 * 60),
+            down_after: Duration::from_secs(30),
         }
     }
 }
@@ -83,6 +90,14 @@ pub enum FeedEvent {
         reason: Reason,
         after: Duration,
     },
+    /// No candle for [`Watchdog::down_after`]: sent once, before the reconnect.
+    Down {
+        blind: Duration,
+    },
+    /// The first candle after [`FeedEvent::Down`], before it; `after` this long without one.
+    Back {
+        after: Duration,
+    },
     /// No candle for [`Watchdog::give_up`]; the feed has ended. The last event. `reason`: why
     /// the last attempt ended.
     Lost {
@@ -93,7 +108,7 @@ pub enum FeedEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
-    /// No candle for [`Watchdog::silence`].
+    /// No sign of life for [`Watchdog::silence`].
     Silence,
     /// The SDK stopped reconnecting; its error.
     GaveUp(String),
@@ -105,7 +120,7 @@ pub enum Reason {
 impl Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Reason::Silence => write!(f, "no candle in time"),
+            Reason::Silence => write!(f, "no sign of life in time"),
             Reason::GaveUp(e) => write!(f, "the SDK gave up: {e}"),
             Reason::Refused(e) => write!(f, "subscription refused: {e}"),
             Reason::ConnectFailed(e) => write!(f, "cannot connect: {e}"),
@@ -136,6 +151,7 @@ pub async fn run<T: From<FeedEvent>>(
     let mut backoff = watchdog.backoff_min;
     let mut tracker = GapTracker::new(SignedDuration::from_secs(1));
     let mut last_candle = Instant::now();
+    let mut down = false;
     loop {
         let connected = tokio::select! {
             connected = connect(streams, symbol) => connected,
@@ -146,7 +162,7 @@ pub async fn run<T: From<FeedEvent>>(
             Ok((connection, mut sdk_events)) => {
                 let before = last_candle;
                 let ended = tokio::select! {
-                    ended = watch(&mut sdk_events, watchdog.silence, events, &mut tracker, &mut last_candle) => ended,
+                    ended = watch(&mut sdk_events, watchdog.silence, events, &mut tracker, &mut last_candle, &mut down) => ended,
                     () = &mut stop => None,
                 };
                 if last_candle > before {
@@ -165,6 +181,12 @@ pub async fn run<T: From<FeedEvent>>(
         if blind >= watchdog.give_up {
             let _ = events.send(FeedEvent::Lost { blind, reason }.into());
             return;
+        }
+        if !down && blind >= watchdog.down_after {
+            down = true;
+            if events.send(FeedEvent::Down { blind }.into()).is_err() {
+                return;
+            }
         }
         let after = backoff;
         backoff = (backoff * 2).min(watchdog.backoff_max);
@@ -208,6 +230,7 @@ async fn watch<T: From<FeedEvent>>(
     events: &Sender<T>,
     tracker: &mut GapTracker,
     last_candle: &mut Instant,
+    down: &mut bool,
 ) -> Option<Reason> {
     let mut deadline = Instant::now() + silence;
     loop {
@@ -218,6 +241,11 @@ async fn watch<T: From<FeedEvent>>(
         let out = match event {
             WebsocketEvent::Message(raw) => match kline::parse(&raw) {
                 Ok(Message::Kline(k)) => {
+                    if *down {
+                        *down = false;
+                        let after = last_candle.elapsed();
+                        events.send(FeedEvent::Back { after }.into()).ok()?;
+                    }
                     *last_candle = Instant::now();
                     deadline = *last_candle + silence;
                     match tracker.see(k.candle.timestamp()) {
@@ -231,6 +259,10 @@ async fn watch<T: From<FeedEvent>>(
                 Ok(Message::Reply { error: Some(e), .. }) => return Some(Reason::Refused(e)),
                 Err(error) => FeedEvent::Invalid { raw, error },
             },
+            WebsocketEvent::Ping => {
+                deadline = Instant::now() + silence;
+                continue;
+            }
             WebsocketEvent::Error(e) if e.contains(GAVE_UP) => return Some(Reason::GaveUp(e)),
             // The SDK reconnects by itself after the rest.
             _ => continue,

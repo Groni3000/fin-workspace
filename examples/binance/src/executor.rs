@@ -37,6 +37,7 @@ use tradeprim::Side;
 use crate::account::{self, OrderState};
 use crate::instruments::{self, Listed};
 use crate::journal::Journal;
+use crate::notify::NOTIFY_TARGET;
 use crate::orders::BoxError;
 use crate::user_feed::UserEvent;
 use crate::user_stream::{Trade, Update};
@@ -250,6 +251,15 @@ impl Executor {
             UserEvent::Reconnecting { reason, after } => {
                 self.up = false;
                 tracing::warn!(%reason, ?after, "user data stream reconnecting, orders refused meanwhile");
+            }
+            UserEvent::Down { blind } => {
+                tracing::error!(
+                    "user data stream down: not subscribed for {}s, orders refused meanwhile",
+                    blind.as_secs()
+                );
+            }
+            UserEvent::Back { after } => {
+                tracing::info!(target: NOTIFY_TARGET, "user data stream back after {}s", after.as_secs());
             }
             UserEvent::Lost { blind, reason } => {
                 panic!(

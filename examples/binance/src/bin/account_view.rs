@@ -267,6 +267,14 @@ impl View {
                 self.stream = Stream::Reconnecting(text.clone());
                 self.log(Kind::Stream, text);
             }
+            UserEvent::Down { blind } => {
+                let text = format!("down: not subscribed for {} s", blind.as_secs());
+                self.log(Kind::Stream, text);
+            }
+            UserEvent::Back { after } => {
+                let text = format!("back after {} s", after.as_secs());
+                self.log(Kind::Stream, text);
+            }
             UserEvent::Lost { blind, reason } => {
                 let text = format!("lost after {} s: {reason}", blind.as_secs());
                 self.stream = Stream::Lost(text.clone());

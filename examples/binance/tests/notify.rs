@@ -66,7 +66,7 @@ fn text(request: &HttpRequest) -> String {
 }
 
 #[test]
-fn an_error_line_goes_out_under_the_bot_s_name_and_nothing_else_does() {
+fn error_lines_and_lines_for_the_notifications_go_out_and_nothing_else_does() {
     let (mut bot, telegram) = bot(|_| Answer::Json(200, OK.to_string()));
     let flush = logged(telegram, || {
         tracing::warn!("not this");
@@ -77,6 +77,7 @@ fn an_error_line_goes_out_under_the_bot_s_name_and_nothing_else_does() {
         );
         tracing::info!("nor this");
         rms::refuse();
+        tracing::info!(target: notify::NOTIFY_TARGET, "market data back after 41s");
     });
     assert!(flush.wait(Duration::from_secs(5)));
     // One message or two, as the sending thread happens to wake.
@@ -95,6 +96,7 @@ fn an_error_line_goes_out_under_the_bot_s_name_and_nothing_else_does() {
         [
             "[notify] the journal can't be written (order_id=7, error=disk full)",
             "[rms] orders refused: no price seen yet",
+            "[notify] market data back after 41s",
         ]
     );
 }

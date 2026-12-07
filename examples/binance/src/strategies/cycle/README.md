@@ -59,7 +59,8 @@ Arguments: profile, symbol, quantity, and cycles (3 if left out). In the bin, a 
 Ctrl-C stops it wherever it is, and whatever it holds then stays held.
 
 If the profile has a `telegram` table (see `profiles.example.toml`), every error line goes to
-that chat, under `cycle-<profile>`, and so does the error or panic that stops the run. Lines
+that chat, under `cycle-<profile>`, and so does the error or panic that stops the run. So does
+market data, or the stream that follows our orders, being down for 30 s, and its coming back. Lines
 that come together go in one message, one a second at most. Without the table nothing is sent,
 and the start says `notifications: off`.
 

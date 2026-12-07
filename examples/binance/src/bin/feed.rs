@@ -72,6 +72,10 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             FeedEvent::Reconnecting { reason, after } => {
                 println!("{now}  reconnecting in {after:?}: {reason}");
             }
+            FeedEvent::Down { blind } => {
+                println!("{now}  down: no candle for {}s", blind.as_secs())
+            }
+            FeedEvent::Back { after } => println!("{now}  back after {}s", after.as_secs()),
             FeedEvent::Lost { blind, reason } => {
                 return Err(format!(
                     "no candle for {} s; the last attempt: {reason}",
