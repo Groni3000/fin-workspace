@@ -10,6 +10,7 @@ order protocol: `ExecEvent`, `Request`, `RejectReason`, `RequestSink`).
 | `event` | `Event`, `Kind` (market data, an executor's `ExecEvent`, a feed error, or a timer that came due), `EventSource`, and `Scheduled`/`Scheduler` for events due in the future |
 | `event_loop` | `run`: the one loop that drives a `Traded` strategy through a queue (clock, OMS, strategy, reconcile, per event) |
 | `executor` | the `Executor` trait: whatever fills, cancels and rejects orders, simulated or live |
+| `liveness` | `Liveness`: whether a feed is current, behind, quiet or silent, from what arrives and when; `OnFeed`, what to do in each case (trade, simulate, halt, stop), with defaults; `Limits`, set by whoever knows the feed |
 | `merge` | the one rule for merging feed records with scheduled events: `scheduled_first` and `NextRecord` |
 | `sim` | backtest-only pieces: `SimQueue`, `MarketExecutor`, `MarketStopLimitExecutor` |
 | `strategy` | the `Traded` trait: what the event loop needs of a strategy (react to each event, say what it wants to hold, say when it's done), and `Timers`, the timers it asks for |
