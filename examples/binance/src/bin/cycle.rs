@@ -8,8 +8,8 @@
 //! they're charged they must be paid in BNB, with at least [`rms::BNB_MIN`] free. Prints every
 //! event; the order life cycle goes to the execution log in `examples/binance/logs/`. With a
 //! `telegram` table in the profile, every error line also goes to that chat, and so does the
-//! error or panic that stops it. Ctrl-C stops it wherever it is: what it holds then stays held,
-//! and the next start holds it too.
+//! error or panic that stops it, or the end of a run that finishes. Ctrl-C stops it wherever it
+//! is: what it holds then stays held, and the next start holds it too.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -22,7 +22,7 @@ use binance_example::executor::RESOLVE_AT;
 use binance_example::instruments::{self, Listed};
 use binance_example::journal::{Journal, Settled};
 use binance_example::live::{LiveQueue, Venue};
-use binance_example::notify::{self, Flush, Telegram};
+use binance_example::notify::{self, Flush, NOTIFY_TARGET, Telegram};
 use binance_example::orders::{BoxError, trading_client};
 use binance_example::profile::Profile;
 use binance_example::rms::{self, BinanceRms, Observed};
@@ -119,12 +119,14 @@ fn start() -> Result<(), BoxError> {
         instrument,
     };
     let (oms, pf) = run(&mut queue, &mut strategy, Oms::default(), pf, &rms, &clock);
-    println!(
+    let done = format!(
         "done: held {}, {} orders unacked, {} working",
         pf.position(&instrument),
         oms.unacked().len(),
         oms.working().len()
     );
+    println!("{done}");
+    tracing::info!(target: NOTIFY_TARGET, "{done}");
     Ok(())
 }
 
