@@ -1,6 +1,3 @@
-use std::cell::Cell;
-use std::rc::Rc;
-
 use engine::event::{Event, Kind};
 use engine::strategy::{Timers, Traded};
 use foldhash::{HashMap, HashMapExt};
@@ -19,7 +16,6 @@ pub struct Cycle {
     config: Config,
     state: State,
     desired: HashMap<Instrument, Desired>,
-    done: Rc<Cell<bool>>,
 }
 
 impl Cycle {
@@ -28,14 +24,7 @@ impl Cycle {
             config,
             state: State::default(),
             desired: HashMap::new(),
-            done: Rc::default(),
         }
-    }
-
-    /// Set once the last cycle is over and nothing is held: the run can end. Shared, so the
-    /// queue can end the run while the loop holds the strategy.
-    pub fn done(&self) -> Rc<Cell<bool>> {
-        Rc::clone(&self.done)
     }
 }
 
@@ -68,12 +57,14 @@ impl<R> Traded<R> for Cycle {
         let mut desired = Desired::new();
         desired.set_desired_position(want);
         self.desired.insert(instrument, desired);
-        if all_over && *pf.position(&instrument) == Position::Flat {
-            self.done.set(true);
-        }
+        self.state.done = all_over && *pf.position(&instrument) == Position::Flat;
     }
 
     fn desired(&self) -> &HashMap<Instrument, Desired> {
         &self.desired
+    }
+
+    fn done(&self) -> bool {
+        self.state.done
     }
 }

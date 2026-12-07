@@ -20,6 +20,12 @@ pub trait Traded<R> {
 
     /// The position and orders wanted per instrument. Only the strategy writes it.
     fn desired(&self) -> &HashMap<Instrument, Desired>;
+
+    /// Nothing more to do: the event loop stops before the next event. Never, unless a strategy
+    /// says so. A strategy wrapping another must pass it on.
+    fn done(&self) -> bool {
+        false
+    }
 }
 
 /// The timers a strategy asks for during one event. Only a list: the event loop starts them.

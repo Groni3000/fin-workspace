@@ -11,10 +11,8 @@
 //! error or panic that stops it, or the end of a run that finishes. Ctrl-C stops it wherever it
 //! is: what it holds then stays held, and the next start holds it too.
 
-use std::cell::Cell;
 use std::path::Path;
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -28,7 +26,7 @@ use binance_example::profile::Profile;
 use binance_example::rms::{self, BinanceRms, Observed};
 use binance_example::strategies::cycle::{Config, Cycle};
 use binance_example::{feed, user_feed};
-use engine::event::{Event, EventSource, Kind};
+use engine::event::{Event, Kind};
 use engine::event_loop::run;
 use engine::strategy::{Timers, Traded};
 use engine::telemetry::{self, SimClock};
@@ -41,7 +39,7 @@ use mdata::{Candle, Tagged};
 use oms::desired::Desired;
 use oms::manager::Oms;
 use oms::portfolio::Portfolio;
-use oms::protocol::{ExecEvent, RejectReason, Request, RequestSink};
+use oms::protocol::{ExecEvent, RejectReason};
 use oms::rms::NaiveRms;
 use tradeprim::position::Position;
 use tradeprim::quantity::Quantity;
@@ -87,7 +85,7 @@ fn start() -> Result<(), BoxError> {
     let Started {
         listed,
         rms,
-        live,
+        mut live,
         pf,
         clock,
     } = startup(&name, &symbol)?;
@@ -110,15 +108,11 @@ fn start() -> Result<(), BoxError> {
         cycles,
         phase: PHASE,
     });
-    let mut queue = Until {
-        inner: live,
-        done: cycle.done(),
-    };
     let mut strategy = Printed {
         inner: cycle,
         instrument,
     };
-    let (oms, pf) = run(&mut queue, &mut strategy, Oms::default(), pf, &rms, &clock);
+    let (oms, pf) = run(&mut live, &mut strategy, Oms::default(), pf, &rms, &clock);
     let done = format!(
         "done: held {}, {} orders unacked, {} working",
         pf.position(&instrument),
@@ -268,27 +262,8 @@ impl<S: Traded<Record>> Traded<Record> for Printed<S> {
     fn desired(&self) -> &HashMap<Instrument, Desired> {
         self.inner.desired()
     }
-}
 
-/// The live queue, until the strategy is done.
-struct Until {
-    inner: LiveQueue,
-    done: Rc<Cell<bool>>,
-}
-
-impl RequestSink for Until {
-    fn submit(&mut self, request: Request) {
-        self.inner.submit(request);
-    }
-}
-
-impl EventSource for Until {
-    type Record = Record;
-
-    fn next_event(&mut self) -> Option<Event<Record>> {
-        if self.done.get() {
-            return None;
-        }
-        self.inner.next_event()
+    fn done(&self) -> bool {
+        self.inner.done()
     }
 }

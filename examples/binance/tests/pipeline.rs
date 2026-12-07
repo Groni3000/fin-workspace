@@ -8,9 +8,7 @@
 
 mod common;
 
-use std::cell::Cell;
 use std::fmt::Debug;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -375,11 +373,7 @@ fn the_cycle_strategy() {
         cycles: 1,
         phase: Duration::from_millis(500),
     };
-    let cycle = move || {
-        let cycle = Cycle::new(config);
-        let done = cycle.done();
-        (cycle, done)
-    };
+    let cycle = move || Cycle::new(config);
     let trace = run_pipeline(cycle, Some(BNB_FREE), None, ack, async |binance| {
         binance.candle(1_796_081_833_000);
         let id = binance.order().await;
@@ -429,11 +423,7 @@ fn the_cycle_strategy_restarted_while_holding() {
         cycles: 1,
         phase: Duration::from_millis(500),
     };
-    let cycle = move || {
-        let cycle = Cycle::new(config);
-        let done = cycle.done();
-        (cycle, done)
-    };
+    let cycle = move || Cycle::new(config);
     let journal = Journal::open(&path).unwrap();
     let trace = run_pipeline(cycle, Some(BNB_FREE), Some(journal), ack, async |binance| {
         binance.candle(1_796_081_833_000);
@@ -462,12 +452,12 @@ fn the_cycle_strategy_restarted_while_holding() {
     );
 }
 
-/// Runs the pipeline over the strategy `strategy` makes, until the flag it gives with it is set.
+/// Runs the pipeline over the strategy `strategy` makes, until it is done.
 /// REST answers with `answer`; `scenario` plays Binance's streams. With `bnb_free`, fees are
 /// charged: the startup check found that much free BNB. With a `journal`, the run starts holding
 /// what it says, and keeps it.
 fn run_pipeline<S: Traded<Record> + 'static>(
-    strategy: impl FnOnce() -> (S, Rc<Cell<bool>>) + Send + 'static,
+    strategy: impl FnOnce() -> S + Send + 'static,
     bnb_free: Option<&'static str>,
     journal: Option<Journal>,
     answer: impl Fn(&HttpRequest) -> Answer + Send + Sync + 'static,
@@ -532,7 +522,7 @@ fn btc() -> Instrument {
 /// Runs the engine on this thread, and returns its trace; each line also goes to `lines`.
 fn traced<S: Traded<Record>>(
     venue: Venue,
-    strategy: impl FnOnce() -> (S, Rc<Cell<bool>>),
+    strategy: impl FnOnce() -> S,
     bnb_free: Option<&str>,
     journal: Option<Journal>,
     lines: UnboundedSender<String>,
@@ -567,9 +557,8 @@ fn traced<S: Traded<Record>>(
             journal,
         )
         .unwrap();
-        let (strategy, done) = strategy();
-        let mut queue = Recorder { inner: live, done };
-        let mut strategy = Logged { inner: strategy };
+        let mut queue = Recorder { inner: live };
+        let mut strategy = Logged { inner: strategy() };
         run(&mut queue, &mut strategy, Oms::default(), pf, &rms, &clock);
     });
     std::mem::take(&mut *trace.lock().unwrap())
@@ -728,11 +717,9 @@ fn position(quantity: &str) -> Position {
     }
 }
 
-/// The live queue, logging each request that reaches it. Ends the run once the strategy is
-/// done.
+/// The live queue, logging each request that reaches it.
 struct Recorder {
     inner: LiveQueue,
-    done: Rc<Cell<bool>>,
 }
 
 impl RequestSink for Recorder {
@@ -758,25 +745,17 @@ impl EventSource for Recorder {
     type Record = Record;
 
     fn next_event(&mut self) -> Option<Event<Record>> {
-        if self.done.get() {
-            return None;
-        }
         self.inner.next_event()
     }
 }
 
 /// A strategy that wants `script[i]` BTCUSDT from the `i`-th candle on, and is done after the
 /// last.
-fn scripted(script: &'static [&'static str]) -> impl FnOnce() -> (Scripted, Rc<Cell<bool>>) + Send {
-    move || {
-        let done = Rc::new(Cell::new(false));
-        let strategy = Scripted {
-            script,
-            seen: 0,
-            done: Rc::clone(&done),
-            desired: HashMap::default(),
-        };
-        (strategy, done)
+fn scripted(script: &'static [&'static str]) -> impl FnOnce() -> Scripted + Send {
+    move || Scripted {
+        script,
+        seen: 0,
+        desired: HashMap::default(),
     }
 }
 
@@ -784,7 +763,6 @@ struct Scripted {
     script: &'static [&'static str],
     /// Candles seen so far.
     seen: usize,
-    done: Rc<Cell<bool>>,
     desired: HashMap<Instrument, Desired>,
 }
 
@@ -797,11 +775,14 @@ impl Traded<Record> for Scripted {
         desired.set_desired_position(position(self.script[self.seen]));
         self.desired.insert(btc(), desired);
         self.seen += 1;
-        self.done.set(self.seen == self.script.len());
     }
 
     fn desired(&self) -> &HashMap<Instrument, Desired> {
         &self.desired
+    }
+
+    fn done(&self) -> bool {
+        self.seen == self.script.len()
     }
 }
 
@@ -839,6 +820,10 @@ impl<S: Traded<Record>> Traded<Record> for Logged<S> {
 
     fn desired(&self) -> &HashMap<Instrument, Desired> {
         self.inner.desired()
+    }
+
+    fn done(&self) -> bool {
+        self.inner.done()
     }
 }
 

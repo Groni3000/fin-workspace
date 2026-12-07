@@ -13,7 +13,8 @@ use crate::{
     telemetry::SimClock,
 };
 
-/// Runs `strategy` over every event of `queue`, until the queue is empty. For each event:
+/// Runs `strategy` over every event of `queue`, until the queue is empty or the strategy is
+/// [done](Traded::done). For each event:
 ///
 /// 1. `clock` is set to the event's time, so log lines carry it.
 /// 2. An executor's event goes to the OMS first, so `pf` already holds a fill when...
@@ -45,7 +46,10 @@ where
     R: Rms,
 {
     let mut timers = Timers::default();
-    while let Some(event) = queue.next_event() {
+    while !strategy.done() {
+        let Some(event) = queue.next_event() else {
+            break;
+        };
         clock.set(event.ts());
 
         match event.kind() {

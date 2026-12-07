@@ -14,6 +14,7 @@ use tradeprim::{price::Price, volume::Volume};
 use crate::common::{Record, run_scripted, spy};
 
 mod change_of_mind;
+mod done_when_held;
 mod exit_after;
 mod last_candle;
 mod long_to_short;

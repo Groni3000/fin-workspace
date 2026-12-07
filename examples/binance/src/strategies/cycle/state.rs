@@ -5,4 +5,6 @@ pub struct State {
     pub started: bool,
     /// Phases over so far.
     pub phases: u32,
+    /// The last cycle is over and nothing is held: the run can end.
+    pub done: bool,
 }
