@@ -1,4 +1,5 @@
-use engine::event::{Event, Kind};
+use engine::event::Event;
+use engine::event::Kind;
 use engine::strategy::{Timers, Traded};
 use foldhash::{HashMap, HashMapExt};
 use instrid::instruments::Instrument;
@@ -10,11 +11,11 @@ use tradeprim::position::Position;
 use super::config::Config;
 use super::state::State;
 
-/// Wants [`Config::quantity`] for [`Config::phase`], then nothing for as long, [`Config::cycles`]
-/// times. The first phase begins with the first candle. Done once flat after the last.
+/// The strategy: what it wants, as each event comes, is decided in `on_event`.
 pub struct Cycle {
     config: Config,
     state: State,
+    /// The position it wants, by instrument: the OMS sends the orders that get there.
     desired: HashMap<Instrument, Desired>,
 }
 
@@ -33,34 +34,29 @@ const PHASE_OVER: u32 = 0;
 
 impl<R> Traded<R> for Cycle {
     fn on_event(&mut self, event: &Event<R>, pf: &Portfolio, timers: &mut Timers) {
-        let Config {
-            instrument,
-            quantity,
-            cycles,
-            phase,
-        } = self.config;
         let begins = !self.state.started;
         if begins && !matches!(event.kind(), Kind::MarketData(_)) {
             return;
         }
-        let over = matches!(event.kind(), Kind::Timer(Timer::Strategy(PHASE_OVER)));
         self.state.started = true;
+        let over = matches!(event.kind(), Kind::Timer(Timer::Strategy(PHASE_OVER)));
         if over {
             self.state.phases += 1;
         }
-        let all_over = self.state.phases >= 2 * cycles;
+        let all_over = self.state.phases >= 2 * self.config.cycles;
         if (begins || over) && !all_over {
-            timers.start(PHASE_OVER, phase);
+            timers.start(PHASE_OVER, self.config.phase);
         }
+        let want = Position::Flat;
         let want = if !all_over && self.state.phases.is_multiple_of(2) {
-            Position::Long(quantity)
+            Position::Long(self.config.quantity)
         } else {
-            Position::Flat
+            want
         };
         let mut desired = Desired::new();
         desired.set_desired_position(want);
-        self.desired.insert(instrument, desired);
-        self.state.done = all_over && *pf.position(&instrument) == Position::Flat;
+        self.desired.insert(self.config.instrument, desired);
+        self.state.done = all_over && *pf.position(&self.config.instrument) == Position::Flat;
     }
 
     fn desired(&self) -> &HashMap<Instrument, Desired> {

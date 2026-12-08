@@ -1,4 +1,5 @@
-/// What a run keeps track of. The position held is the portfolio's, not kept here.
+/// What the strategy keeps track of as it runs: it changes with the events. What it holds is
+/// the portfolio's to know, not kept here.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct State {
     /// The first candle has come: the first phase has begun.

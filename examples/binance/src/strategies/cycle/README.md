@@ -47,19 +47,20 @@ it as well as a live run.
 
 ## Running it
 
-The bin `examples/binance/src/bin/cycle.rs` only wires it up: arguments, startup checks, the
-queue, and a printout of every event. It has two modes; both run the same `Cycle`.
+The last step of the guide, `examples/binance/guide/cycle/step_6_binance/main.rs`, wires it
+up: arguments, startup checks, the queue, and a printout of every event. It has two modes; both
+run the same `Cycle`. The guide builds the strategy file by file, from step 1.
 
 ### Backtest
 
 ```sh
-cargo run -p binance-example --bin cycle -- backtest examples/binance/tests/fixtures/demo-BTCUSDT-kline_1s-1795657565.tsv 0.0002
+cargo run -p binance-example --bin cycle_step_6 -- backtest examples/binance/tests/fixtures/demo-BTCUSDT-kline_1s-1795657565.tsv 0.0002
 ```
 
 Arguments: a recording of the market data stream, quantity, and cycles (3 if left out). The
-`record` bin writes recordings; `examples/binance/recordings/` has about 5 minutes from demo and
-from testnet. The run starts flat, in the simulator: a market order fills at the next candle's
-open, and each answer from the "venue" takes 150 ms. It ends with the result before fees:
+`record` bin writes recordings; this one is about 5 minutes from demo. The run starts flat, in
+the simulator: a market order fills at the next candle's open, and each answer from the "venue"
+takes 150 ms. It ends with the result before fees:
 
 ```
 done: held 0, 0 orders unacked, 0 working
@@ -71,11 +72,12 @@ Nothing checks what Binance would: a quantity it would refuse fills here.
 ### Live
 
 ```sh
-cargo run -p binance-example --bin cycle -- live testnet BTCUSDT 0.0001
-cargo run -p binance-example --bin cycle -- live demo BTCUSDT 0.0001 2
+cargo run -p binance-example --bin cycle_step_6 -- testnet BTCUSDT 0.0002
+cargo run -p binance-example --bin cycle_step_6 -- demo BTCUSDT 0.0002 2
 ```
 
-Arguments: profile, symbol, quantity, and cycles (3 if left out). In the bin, a phase is 5 s.
+Arguments: profile (`demo`, `testnet` or `live`), symbol, quantity, and cycles (3 if left out). A
+phase is 5 s.
 Ctrl-C stops it wherever it is, and whatever it holds then stays held.
 
 If the profile has a `telegram` table (see `profiles.example.toml`), every error line goes to

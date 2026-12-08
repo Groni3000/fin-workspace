@@ -4,12 +4,13 @@ use std::path::Path;
 
 const CYCLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/guide/cycle");
 
-const STEPS: [&str; 5] = [
+const STEPS: [&str; 6] = [
     "step_1_config",
     "step_2_strategy",
     "step_3_state",
     "step_4_position",
     "step_5_done",
+    "step_6_binance",
 ];
 
 /// Lines a step changes rather than adds, unmarked: (step, file, before, after). The step's
@@ -27,14 +28,20 @@ const CHANGED: &[(&str, &str, &str, &str)] = &[
         "    fn on_event(&mut self, event: &Event<R>, _: &Portfolio, timers: &mut Timers) {",
         "    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio, timers: &mut Timers) {",
     ),
+    (
+        "step_6_binance",
+        "main.rs",
+        "    \" backtest <recording> <quantity> [cycles]\"",
+        "    \" backtest <recording> <quantity> [cycles]\",",
+    ),
 ];
 
 const NEW: &str = "// New lines";
 const END: &str = "// END";
 
 /// `text` without its `//!` lines at the top, and its marks: with the marked lines if `keep`,
-/// without them otherwise. Blank lines in a row count as one: taking a marked block out can
-/// leave two.
+/// without them otherwise. Blank lines in a row count as one, and none at the end: taking a
+/// marked block out can leave them.
 fn unmarked(text: &str, keep: bool, file: &str) -> String {
     let lines: Vec<&str> = text
         .lines()
@@ -73,7 +80,7 @@ fn unmarked(text: &str, keep: bool, file: &str) -> String {
         }
     }
     assert!(!inside, "{file}: new lines without an end");
-    out
+    format!("{}\n", out.trim_end())
 }
 
 /// Every file of a step is in the next one: the same once the next one's new lines are taken
@@ -117,4 +124,21 @@ fn each_step_is_the_one_before_with_its_new_lines_marked() {
         }
     }
     assert_eq!(changes, CHANGED.len(), "a change listed for no file");
+}
+
+/// The strategy the last step ends with is the library's, which the tests and `kafka_like` run.
+#[test]
+fn the_last_step_holds_the_library_strategy() {
+    let last = Path::new(CYCLE).join(STEPS[STEPS.len() - 1]);
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/strategies/cycle");
+    for name in ["config.rs", "state.rs", "strategy.rs"] {
+        let file = format!("{}/{name}", last.display());
+        let step = std::fs::read_to_string(last.join(name)).unwrap();
+        let ours = std::fs::read_to_string(library.join(name)).unwrap();
+        assert_eq!(
+            unmarked(&step, true, &file),
+            unmarked(&ours, true, name),
+            "{file} is not src/strategies/cycle/{name}"
+        );
+    }
 }

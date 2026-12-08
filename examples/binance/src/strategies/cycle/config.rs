@@ -3,7 +3,8 @@ use std::time::Duration;
 use instrid::instruments::Instrument;
 use tradeprim::position::NonZeroQuantity;
 
-/// What a run is set up with, fixed for the whole run.
+/// What a run is set up with: the parameters to tweak between runs. Nothing changes them while
+/// it runs.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     pub instrument: Instrument,
