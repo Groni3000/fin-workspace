@@ -4,7 +4,12 @@ use std::path::Path;
 
 const CYCLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/guide/cycle");
 
-const STEPS: [&str; 3] = ["step_1_config", "step_2_strategy", "step_3_state"];
+const STEPS: [&str; 4] = [
+    "step_1_config",
+    "step_2_strategy",
+    "step_3_state",
+    "step_4_position",
+];
 
 /// Lines a step changes rather than adds, unmarked: (step, file, before, after). The step's
 /// README says why.
