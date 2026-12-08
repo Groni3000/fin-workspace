@@ -4,21 +4,30 @@ use std::path::Path;
 
 const CYCLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/guide/cycle");
 
-const STEPS: [&str; 4] = [
+const STEPS: [&str; 5] = [
     "step_1_config",
     "step_2_strategy",
     "step_3_state",
     "step_4_position",
+    "step_5_done",
 ];
 
 /// Lines a step changes rather than adds, unmarked: (step, file, before, after). The step's
 /// README says why.
-const CHANGED: &[(&str, &str, &str, &str)] = &[(
-    "step_3_state",
-    "strategy.rs",
-    "    fn on_event(&mut self, _: &Event<R>, _: &Portfolio, _: &mut Timers) {",
-    "    fn on_event(&mut self, event: &Event<R>, _: &Portfolio, timers: &mut Timers) {",
-)];
+const CHANGED: &[(&str, &str, &str, &str)] = &[
+    (
+        "step_3_state",
+        "strategy.rs",
+        "    fn on_event(&mut self, _: &Event<R>, _: &Portfolio, _: &mut Timers) {",
+        "    fn on_event(&mut self, event: &Event<R>, _: &Portfolio, timers: &mut Timers) {",
+    ),
+    (
+        "step_5_done",
+        "strategy.rs",
+        "    fn on_event(&mut self, event: &Event<R>, _: &Portfolio, timers: &mut Timers) {",
+        "    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio, timers: &mut Timers) {",
+    ),
+];
 
 const NEW: &str = "// New lines";
 const END: &str = "// END";
