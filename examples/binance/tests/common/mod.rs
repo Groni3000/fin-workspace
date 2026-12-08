@@ -60,7 +60,6 @@ pub fn trade_at(s: i64) -> String {
     candle_at(s).replace(r#""v":"0.00000000""#, r#""v":"0.50000000""#)
 }
 
-/// Long enough for anything that happens on localhost.
 /// Every candle current: the recorded candles are days old, and orders go to Binance from the
 /// first. Nothing heard for 20 s stops the queue, so a test waiting for what never comes fails
 /// instead of hanging.
@@ -75,6 +74,7 @@ pub fn always_current() -> Liveness<Defaults> {
     Liveness::new(Defaults, limits, jiff::Timestamp::now())
 }
 
+/// Long enough for anything that happens on localhost.
 pub const SOON: Duration = Duration::from_secs(2);
 
 /// How long the SDK may take to connect: longer than [`SOON`], as many tests starting at once

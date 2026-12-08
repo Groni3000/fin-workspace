@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use binance_example::feed::{self, Watchdog};
 use binance_example::instruments;
-use binance_example::live::{LiveQueue, Venue};
+use binance_example::live::{LiveQueue, Market, Venue};
 use binance_example::orders::BoxError;
 use binance_example::rms::Observed;
 use binance_example::user_feed;
@@ -19,8 +19,8 @@ use binance_sdk::config::{
 use binance_sdk::spot::{SpotRestApi, SpotWsApi, SpotWsStreams};
 use common::rest::{Answer, Rest};
 use common::{
-    A_WHILE, Command, Connection, SESSION_STATUS, SOON, Server, USER_DATA_SUBSCRIBE, candle_at,
-    trade_at, unreachable_url,
+    A_WHILE, Command, Connection, SESSION_STATUS, SOON, Server, Temp, USER_DATA_SUBSCRIBE,
+    candle_at, trade_at, unreachable_url,
 };
 use engine::event::{EventSource, Kind};
 use engine::liveness::{Defaults, Limits, Liveness};
@@ -222,8 +222,10 @@ fn start_watched(
     });
     let queue = LiveQueue::start(
         venue(url.clone(), url, rest),
-        "BTCUSDT".to_string(),
-        watchdog,
+        Market::Binance {
+            symbol: "BTCUSDT".to_string(),
+            watchdog,
+        },
         user,
         observed,
         None,
@@ -287,8 +289,10 @@ fn losing_the_feed_before_the_start_fails_it() {
     let url = Runtime::new().unwrap().block_on(unreachable_url());
     let started = LiveQueue::start(
         venue(url.clone(), url, None),
-        "BTCUSDT".to_string(),
-        WATCHDOG,
+        Market::Binance {
+            symbol: "BTCUSDT".to_string(),
+            watchdog: WATCHDOG,
+        },
         PATIENT,
         Observed::default(),
         None,
@@ -380,8 +384,10 @@ fn the_start_waits_for_the_user_data_stream() {
     };
     let started = LiveQueue::start(
         venue(market, nowhere, None),
-        "BTCUSDT".to_string(),
-        WATCHDOG,
+        Market::Binance {
+            symbol: "BTCUSDT".to_string(),
+            watchdog: WATCHDOG,
+        },
         hasty,
         Observed::default(),
         None,
@@ -958,4 +964,157 @@ fn a_failed_lookup_while_halted_stops_the_run() {
     let why = queue.stopped().unwrap();
     let expected = format!("halted, and our orders' state is unknown: lookup of {id} failed: ");
     assert!(why.starts_with(&expected), "{why}");
+}
+
+/// The queue on a recording, with the user data stream on a fake Binance.
+struct OnRecording {
+    _slot: Slot,
+    _runtime: Runtime,
+    _server: Server,
+    _user: Connection,
+    _temp: Temp,
+    path: std::path::PathBuf,
+}
+
+impl OnRecording {
+    /// A line as `record` writes it.
+    fn message(payload: &str) -> String {
+        format!("1795657567024000000\tmessage\t{payload}\n")
+    }
+
+    fn append(&self, payload: &str) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.path)
+            .unwrap();
+        file.write_all(Self::message(payload).as_bytes()).unwrap();
+    }
+}
+
+/// Starts the queue on a recording holding what `payloads` makes (once the test's turn has
+/// come, so a current candle is still current), candles judged as Binance's 1-second ones are,
+/// REST from `rest`. Nothing new for 10 s stops it, so a test waiting for what never
+/// comes fails instead of hanging.
+fn start_on_recording(
+    test: &str,
+    payloads: impl FnOnce() -> Vec<String>,
+    rest: Option<String>,
+) -> (LiveQueue, OnRecording) {
+    log_lines::listen_everywhere();
+    let slot = Slot::take();
+    let temp = Temp::new(test);
+    let path = temp.file("demo-BTCUSDT-kline_1s-1795657565.tsv");
+    let lines: String = payloads().iter().map(|p| OnRecording::message(p)).collect();
+    std::fs::write(&path, lines).unwrap();
+    let runtime = Runtime::new().unwrap();
+    let mut server = runtime.block_on(Server::start());
+    let url = server.url.clone();
+    let nowhere = runtime.block_on(unreachable_url());
+    let handle = runtime.handle().clone();
+    let binance = std::thread::spawn(move || {
+        handle.block_on(async move {
+            let mut user = server.next_connection().await;
+            assert_eq!(method(&user.next_received().await), USER_DATA_SUBSCRIBE);
+            assert_eq!(method(&user.next_received().await), SESSION_STATUS);
+            (server, user)
+        })
+    });
+    let impatient = Limits {
+        silent_after: Duration::from_secs(5),
+        give_up_after: Duration::from_secs(5),
+        ..feed::LIMITS
+    };
+    let queue = LiveQueue::start(
+        venue(nowhere, url, rest),
+        Market::Recording(path.clone()),
+        PATIENT,
+        Observed::default(),
+        None,
+        Liveness::new(Defaults, impatient, jiff::Timestamp::now()),
+    )
+    .unwrap();
+    let (server, user) = binance.join().unwrap();
+    let recording = OnRecording {
+        _slot: slot,
+        _runtime: runtime,
+        _server: server,
+        _user: user,
+        _temp: temp,
+        path,
+    };
+    (queue, recording)
+}
+
+/// A recording read at once: its candles days old, orders go to the simulator, and what it
+/// answers comes out in time order among the candles already read: the ack 150 ms after the
+/// order, before the next candle; the fill 150 ms after that candle's open, before the one after.
+#[test]
+fn a_recording_is_simulated_in_time_order() {
+    let (_runtime, rest, posts) = counting_rest();
+    let payloads = || vec![candle_at(0), trade_at(1), trade_at(2), trade_at(3)];
+    let (mut queue, _recording) =
+        start_on_recording("on-recording-order", payloads, Some(rest.url.clone()));
+    assert_eq!(next_kind(&mut queue), (T0 + SEC, "candle".to_string()));
+    buy(&mut queue);
+    let kinds: Vec<(i64, String)> = (0..4).map(|_| next_kind(&mut queue)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (T0 + SEC + 150_000_000, "ack".to_string()),
+            (T0 + 2 * SEC, "candle".to_string()),
+            (T0 + 2 * SEC + 150_000_000, "fill @ 60760.01".to_string()),
+            (T0 + 3 * SEC, "candle".to_string()),
+        ]
+    );
+    std::thread::sleep(A_WHILE);
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+}
+
+/// Past the end of what the recording held, a candle written to it just after it closed is
+/// current: Binance's holdings come first, and the next order goes to Binance.
+#[test]
+fn a_current_candle_written_to_the_recording_switches_to_binance() {
+    let (_runtime, rest, posts) = counting_rest();
+    let payloads = || vec![candle_at(0), trade_at(1), trade_at(2)];
+    let (mut queue, recording) =
+        start_on_recording("on-recording-switch", payloads, Some(rest.url.clone()));
+    assert_eq!(next_kind(&mut queue).1, "candle");
+    assert_eq!(next_kind(&mut queue).1, "candle");
+
+    recording.append(&current_trade());
+    assert_eq!(next_kind(&mut queue).1, "Binance holds 0");
+    assert_eq!(next_kind(&mut queue).1, "candle");
+    buy(&mut queue);
+    let deadline = Instant::now() + SOON;
+    while posts.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+}
+
+/// A current candle already in the recording at the start, after older ones: orders go to the
+/// simulator until the strategy has had every candle before it and the simulator owes nothing;
+/// then Binance's holdings come, then the current candle.
+#[test]
+fn a_current_candle_waits_for_the_candles_before_it() {
+    let (_runtime, rest, posts) = counting_rest();
+    let payloads = || vec![candle_at(0), trade_at(1), trade_at(2), current_trade()];
+    let (mut queue, _recording) =
+        start_on_recording("on-recording-before", payloads, Some(rest.url.clone()));
+    assert_eq!(next_kind(&mut queue), (T0 + SEC, "candle".to_string()));
+    buy(&mut queue);
+    let kinds: Vec<String> = (0..5).map(|_| next_kind(&mut queue).1).collect();
+    assert_eq!(
+        kinds,
+        [
+            "ack",
+            "candle",
+            "fill @ 60760.01",
+            "Binance holds 0",
+            "candle"
+        ]
+    );
+    std::thread::sleep(A_WHILE);
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
 }

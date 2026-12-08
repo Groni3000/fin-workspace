@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use binance_example::feed;
 use binance_example::instruments;
-use binance_example::live::{LiveQueue, Venue};
+use binance_example::live::{LiveQueue, Market, Venue};
 use binance_example::profile::Profile;
 use binance_example::rms::Observed;
 use binance_example::user_feed;
@@ -62,8 +62,10 @@ fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let mut queue = LiveQueue::start(
         Venue::new(&profile)?,
-        symbol,
-        feed::Watchdog::default(),
+        Market::Binance {
+            symbol,
+            watchdog: feed::Watchdog::default(),
+        },
         user_feed::Watchdog::default(),
         Observed::default(),
         None,

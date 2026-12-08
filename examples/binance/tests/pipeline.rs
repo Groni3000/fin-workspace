@@ -16,7 +16,7 @@ use std::time::Duration;
 use binance_example::feed;
 use binance_example::instruments::{self, ExchangeInfo, Listed};
 use binance_example::journal::Journal;
-use binance_example::live::{LiveQueue, Venue};
+use binance_example::live::{LiveQueue, Market, Venue};
 use binance_example::rms::{BinanceRms, Observed};
 use binance_example::strategies::cycle::{Config, Cycle};
 use binance_example::user_feed;
@@ -564,8 +564,10 @@ fn traced<S: Traded<Record>>(
         }
         let live = LiveQueue::start(
             venue,
-            "BTCUSDT".to_string(),
-            MARKET,
+            Market::Binance {
+                symbol: "BTCUSDT".to_string(),
+                watchdog: MARKET,
+            },
             USER,
             observed,
             journal,

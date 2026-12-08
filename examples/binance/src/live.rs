@@ -10,6 +10,8 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::fmt::{self, Display};
+use std::fs::File;
+use std::path::PathBuf;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -34,6 +36,7 @@ use crate::backtest::LATENCY_NS;
 use crate::bridge::{self, Bridge};
 use crate::executor::{self, Executor, Out, Reply, ToVenue};
 use crate::feed::{self, FeedEvent};
+use crate::follow;
 use crate::journal::Journal;
 use crate::notify::NOTIFY_TARGET;
 use crate::orders::{self, BoxError};
@@ -88,6 +91,28 @@ impl Venue {
     }
 }
 
+/// Where the candles come from.
+#[derive(Debug, Clone)]
+pub enum Market {
+    /// Binance's 1-second candles of `symbol` (as Binance spells it, e.g. `BTCUSDT`), on a
+    /// connection kept up by `watchdog`.
+    Binance {
+        symbol: String,
+        watchdog: feed::Watchdog,
+    },
+    /// A recording, from its first line, and what is written to it after ([`follow`]).
+    Recording(PathBuf),
+}
+
+/// [`Market`], the recording opened.
+enum Opened {
+    Binance {
+        symbol: String,
+        watchdog: feed::Watchdog,
+    },
+    Recording(File),
+}
+
 /// Hands out the candles of one symbol as the feed delivers them, and what happens to our
 /// orders.
 ///
@@ -101,8 +126,9 @@ impl Venue {
 ///   an OMS answering a reject with a new order mustn't keep the feeds waiting.
 /// - Orders go where [`Liveness`] says: to Binance while candles are current, to a simulator
 ///   ([`MarketExecutor`], as in a backtest) while they are behind. It starts behind. Each
-///   order's answers come from where it went. Orders go to Binance again only once the
-///   simulator owes nothing, and then a [`Kind::Held`] says what Binance holds: what the
+///   order's answers come from where it went. A current candle sends orders to Binance only
+///   once the strategy has had every candle that came before it (read at once from a
+///   recording, say) and the simulator owes nothing, and then a [`Kind::Held`] says what Binance holds: what the
 ///   journal held at the start and our fills on Binance since.
 /// - A timer, and what the simulator schedules, go out at their time: before a candle that
 ///   opened later, or once the wall clock is there.
@@ -120,8 +146,9 @@ pub struct LiveQueue<P = engine::liveness::Defaults> {
     liveness: Liveness<P>,
     /// Orders go to Binance; otherwise to `sim`.
     to_binance: bool,
-    /// Binance's turn has come: orders go there once `sim` owes nothing.
-    switching: bool,
+    /// Binance's turn has come: orders go there once the strategy has had this many more
+    /// candles (those that came before the current one) and `sim` owes nothing.
+    switching: Option<usize>,
     sim: MarketExecutor,
     /// What `sim` has scheduled.
     heap: BinaryHeap<Reverse<Scheduled<Tagged<Ohlcv>>>>,
@@ -144,9 +171,8 @@ pub struct LiveQueue<P = engine::liveness::Defaults> {
 }
 
 impl<P: OnFeed> LiveQueue<P> {
-    /// Starts the feed of `symbol` (as Binance spells it, e.g. `BTCUSDT`), the account's user
-    /// data feed and the executor, on a thread of their own. What the RMS needs of what they
-    /// bring goes into `observed`. With a `journal`, the executor keeps it, and what it holds
+    /// Starts the candles of `market`, the account's user data feed and the executor, on a
+    /// thread of their own. What the RMS needs of what they bring goes into `observed`. With a `journal`, the executor keeps it, and what it holds
     /// is what Binance holds at the start. `liveness` decides where orders go.
     ///
     /// Returns once the user data stream has subscribed and the first candle has come, empty or
@@ -154,8 +180,7 @@ impl<P: OnFeed> LiveQueue<P> {
     /// `liveness`, or as the user data stream is lost.
     pub fn start(
         venue: Venue,
-        symbol: String,
-        market: feed::Watchdog,
+        market: Market,
         user: user_feed::Watchdog,
         observed: Observed,
         journal: Option<Journal>,
@@ -167,10 +192,24 @@ impl<P: OnFeed> LiveQueue<P> {
             client,
             resolve_at,
         } = venue;
+        let market = match market {
+            Market::Binance { symbol, watchdog } => Opened::Binance { symbol, watchdog },
+            Market::Recording(path) => Opened::Recording(
+                File::open(&path).map_err(|e| format!("opening {}: {e}", path.display()))?,
+            ),
+        };
         let bridge = bridge::spawn(move |events, requests| async move {
             let forever = std::future::pending::<()>;
+            let candles = async {
+                match market {
+                    Opened::Binance { symbol, watchdog } => {
+                        feed::run(&streams, &symbol, watchdog, &events, forever()).await;
+                    }
+                    Opened::Recording(file) => follow::run(file, &events, forever()).await,
+                }
+            };
             tokio::join!(
-                feed::run(&streams, &symbol, market, &events, forever()),
+                candles,
                 user_feed::run(&api, user, &events, forever()),
                 executor::serve(&client, requests, &events, &resolve_at),
             );
@@ -184,7 +223,7 @@ impl<P: OnFeed> LiveQueue<P> {
             executor: journal.map_or_else(Executor::new, Executor::with_journal),
             liveness,
             to_binance: false,
-            switching: false,
+            switching: None,
             sim: MarketExecutor::new(LATENCY_NS, LATENCY_NS, LATENCY_NS, LATENCY_NS),
             heap: BinaryHeap::new(),
             seq: 0,
@@ -317,11 +356,16 @@ impl<P: OnFeed> LiveQueue<P> {
         }
         match action {
             Action::Trade => {
-                self.switching = true;
+                let before = self
+                    .ready
+                    .iter()
+                    .filter(|(_, kind)| matches!(kind, Kind::MarketData(_)))
+                    .count();
+                self.switching = Some(before);
                 self.switch_when_owed_nothing();
             }
             Action::Simulate => {
-                self.switching = false;
+                self.switching = None;
                 if self.to_binance {
                     self.to_binance = false;
                     tracing::error!("behind: orders go to the simulator");
@@ -341,15 +385,16 @@ impl<P: OnFeed> LiveQueue<P> {
         }
     }
 
-    /// Orders go to Binance, if that's due and the simulator owes nothing.
+    /// Orders go to Binance, if that's due, the strategy has had the candles before the
+    /// current one, and the simulator owes nothing.
     fn switch_when_owed_nothing(&mut self) {
         let owes = !self.heap.is_empty()
             || !self.sim.pending_orders().is_empty()
             || self.sim.working_orders().values().any(|w| !w.is_empty());
-        if !self.switching || owes {
+        if self.switching != Some(0) || owes {
             return;
         }
-        self.switching = false;
+        self.switching = None;
         self.to_binance = true;
         let mut held: Vec<_> = self.held.iter().map(|(i, p)| (*i, *p)).collect();
         held.sort_by_key(|(i, _)| i.to_string());
@@ -394,6 +439,11 @@ impl<P: OnFeed> EventSource for LiveQueue<P> {
                 return None;
             }
             if let Some((ts, kind)) = self.next_ready(wall) {
+                if matches!(kind, Kind::MarketData(_))
+                    && let Some(left) = &mut self.switching
+                {
+                    *left = left.saturating_sub(1);
+                }
                 self.now = self.now.max(ts);
                 let event = Event::new(self.now, kind);
                 let mut scheduler = Scheduler::new(&mut self.heap, &mut self.seq);

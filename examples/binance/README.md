@@ -27,6 +27,7 @@ Copy `profiles.example.toml` to `profiles.toml`, fill it in, and check a profile
   bridge thread │  serve       REST: place an order, look one up       │
   tokio         │  user_feed   WebSocket API: the account's events     │
                 │  feed        WebSocket streams: candles              │
+                │  follow      or candles from a recording file        │
                 ╰──────────────┬───────────────────────────▲───────────╯
                                ▼                           │
                 ╭──────────────────────────────────────────────────────╮
