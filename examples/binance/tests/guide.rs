@@ -1,0 +1,83 @@
+//! The guide's steps: each is the step before, with its own new lines marked.
+
+use std::path::Path;
+
+const CYCLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/guide/cycle");
+
+const STEPS: [&str; 2] = ["step_1_config", "step_2_strategy"];
+
+const NEW: &str = "// New lines";
+const END: &str = "// END";
+
+/// `text` without its `//!` lines at the top, and its marks: with the marked lines if `keep`,
+/// without them otherwise.
+fn unmarked(text: &str, keep: bool, file: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .skip_while(|l| l.starts_with("//!"))
+        .skip_while(|l| l.is_empty())
+        .collect();
+    let mark = |at: usize, what: &str| {
+        lines.get(at + 1).map(|l| l.trim()) == Some(what)
+            && [at, at + 2]
+                .iter()
+                .all(|&i| lines.get(i).is_some_and(|l| l.trim().starts_with("// ---")))
+    };
+    let mut out = String::new();
+    let mut inside = false;
+    let mut i = 0;
+    while i < lines.len() {
+        if mark(i, NEW) {
+            assert!(
+                !inside,
+                "{file}: new lines inside new lines, line {}",
+                i + 1
+            );
+            inside = true;
+            i += 3;
+        } else if mark(i, END) {
+            assert!(inside, "{file}: an end without a start, line {}", i + 1);
+            inside = false;
+            i += 3;
+        } else {
+            if !inside || keep {
+                out.push_str(lines[i]);
+                out.push('\n');
+            }
+            i += 1;
+        }
+    }
+    assert!(!inside, "{file}: new lines without an end");
+    out
+}
+
+/// Every file of a step is in the next one: the same once the next one's new lines are taken
+/// out.
+#[test]
+fn each_step_is_the_one_before_with_its_new_lines_marked() {
+    for pair in STEPS.windows(2) {
+        let (before, after) = (
+            Path::new(CYCLE).join(pair[0]),
+            Path::new(CYCLE).join(pair[1]),
+        );
+        let mut files: Vec<_> = std::fs::read_dir(&before)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".rs"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "{}: no files", before.display());
+        for name in files {
+            let then = std::fs::read_to_string(before.join(&name)).unwrap();
+            let now = std::fs::read_to_string(after.join(&name))
+                .unwrap_or_else(|e| panic!("{}/{name}: {e}", pair[1]));
+            let file = format!("{}/{name}", pair[1]);
+            assert_eq!(
+                unmarked(&now, false, &file),
+                unmarked(&then, true, &file),
+                "{file} without its new lines is not {}/{name}",
+                pair[0]
+            );
+        }
+    }
+}

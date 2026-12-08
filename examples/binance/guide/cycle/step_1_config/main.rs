@@ -13,7 +13,11 @@ use mdata::HasInstrument;
 
 use config::Config;
 
-const USAGE: &str = "usage: cycle_step_1 backtest <recording> <quantity> [cycles]";
+const USAGE: &str = concat!(
+    "usage: ",
+    env!("CARGO_BIN_NAME"),
+    " backtest <recording> <quantity> [cycles]"
+);
 
 const PHASE: Duration = Duration::from_secs(5);
 
