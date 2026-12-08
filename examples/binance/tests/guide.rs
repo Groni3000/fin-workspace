@@ -4,13 +4,23 @@ use std::path::Path;
 
 const CYCLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/guide/cycle");
 
-const STEPS: [&str; 2] = ["step_1_config", "step_2_strategy"];
+const STEPS: [&str; 3] = ["step_1_config", "step_2_strategy", "step_3_state"];
+
+/// Lines a step changes rather than adds, unmarked: (step, file, before, after). The step's
+/// README says why.
+const CHANGED: &[(&str, &str, &str, &str)] = &[(
+    "step_3_state",
+    "strategy.rs",
+    "    fn on_event(&mut self, _: &Event<R>, _: &Portfolio, _: &mut Timers) {",
+    "    fn on_event(&mut self, event: &Event<R>, _: &Portfolio, timers: &mut Timers) {",
+)];
 
 const NEW: &str = "// New lines";
 const END: &str = "// END";
 
 /// `text` without its `//!` lines at the top, and its marks: with the marked lines if `keep`,
-/// without them otherwise.
+/// without them otherwise. Blank lines in a row count as one: taking a marked block out can
+/// leave two.
 fn unmarked(text: &str, keep: bool, file: &str) -> String {
     let lines: Vec<&str> = text
         .lines()
@@ -40,7 +50,8 @@ fn unmarked(text: &str, keep: bool, file: &str) -> String {
             inside = false;
             i += 3;
         } else {
-            if !inside || keep {
+            let doubled = lines[i].is_empty() && (out.is_empty() || out.ends_with("\n\n"));
+            if (!inside || keep) && !doubled {
                 out.push_str(lines[i]);
                 out.push('\n');
             }
@@ -52,9 +63,10 @@ fn unmarked(text: &str, keep: bool, file: &str) -> String {
 }
 
 /// Every file of a step is in the next one: the same once the next one's new lines are taken
-/// out.
+/// out, but for the lines it changes.
 #[test]
 fn each_step_is_the_one_before_with_its_new_lines_marked() {
+    let mut changes = 0;
     for pair in STEPS.windows(2) {
         let (before, after) = (
             Path::new(CYCLE).join(pair[0]),
@@ -72,12 +84,23 @@ fn each_step_is_the_one_before_with_its_new_lines_marked() {
             let now = std::fs::read_to_string(after.join(&name))
                 .unwrap_or_else(|e| panic!("{}/{name}: {e}", pair[1]));
             let file = format!("{}/{name}", pair[1]);
+            let mut then = unmarked(&then, true, &file);
+            for (_, _, before, after) in CHANGED
+                .iter()
+                .filter(|(step, changed, ..)| *step == pair[1] && *changed == name)
+            {
+                let line = format!("{before}\n");
+                assert_eq!(then.matches(&line).count(), 1, "{file}: `{before}` once");
+                then = then.replace(&line, &format!("{after}\n"));
+                changes += 1;
+            }
             assert_eq!(
                 unmarked(&now, false, &file),
-                unmarked(&then, true, &file),
+                then,
                 "{file} without its new lines is not {}/{name}",
                 pair[0]
             );
         }
     }
+    assert_eq!(changes, CHANGED.len(), "a change listed for no file");
 }

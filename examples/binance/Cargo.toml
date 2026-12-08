@@ -52,6 +52,10 @@ path = "guide/cycle/step_1_config/main.rs"
 name = "cycle_step_2"
 path = "guide/cycle/step_2_strategy/main.rs"
 
+[[bin]]
+name = "cycle_step_3"
+path = "guide/cycle/step_3_state/main.rs"
+
 [dev-dependencies]
 # A fake stream server for the reconnect tests. Both are already in the tree through the SDK.
 futures-util = "0.3"

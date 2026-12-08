@@ -15,16 +15,22 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use binance_example::orders::BoxError;
-use binance_example::{backtest, instruments, startup};
-use mdata::HasInstrument;
 // ---------------------------------
 // New lines
 // ---------------------------------
 use binance_example::startup::{Printed, done};
+// --------------------------------
+// END
+// --------------------------------
+use binance_example::{backtest, instruments, startup};
+// ---------------------------------
+// New lines
+// ---------------------------------
 use engine::telemetry::SimClock;
 // --------------------------------
 // END
 // --------------------------------
+use mdata::HasInstrument;
 
 use config::Config;
 // ---------------------------------
