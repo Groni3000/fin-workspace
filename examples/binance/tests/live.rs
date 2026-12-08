@@ -31,13 +31,11 @@ use tokio::runtime::Runtime;
 use tradeprim::Side;
 use tradeprim::position::{NonZeroQuantity, Position};
 
-/// Gives up within seconds, so a queue that never hands anything out fails instead of hanging.
+/// Replaces a connection silent for a second.
 const WATCHDOG: Watchdog = Watchdog {
     silence: Duration::from_secs(1),
     backoff_min: Duration::from_millis(50),
     backoff_max: Duration::from_millis(200),
-    give_up: Duration::from_secs(3),
-    down_after: Duration::from_secs(3),
 };
 
 /// Never gives up within a test.
@@ -133,7 +131,14 @@ fn start(
     observed: Observed,
     rest: Option<String>,
 ) -> (Result<LiveQueue, BoxError>, Binance) {
-    let (queue, binance) = start_watched(first, observed, rest, WATCHDOG, common::always_current());
+    let (queue, binance) = start_watched(
+        first,
+        observed,
+        rest,
+        WATCHDOG,
+        PATIENT,
+        common::always_current(),
+    );
     (queue.map(holding_nothing), binance)
 }
 
@@ -161,6 +166,7 @@ fn started_judging(rest: Option<String>, limits: Limits) -> (LiveQueue, Binance)
         Observed::default(),
         rest,
         WATCHDOG,
+        PATIENT,
         liveness,
     );
     (queue.unwrap(), binance)
@@ -177,12 +183,14 @@ fn just_closed() -> i64 {
     (now_ms - T0 / 1_000_000) / 1000 - 1
 }
 
-/// [`start`], with the market data watched by `watchdog` and orders sent where `liveness` says.
+/// [`start`], with the market data watched by `watchdog`, the user data stream by `user`, and
+/// orders sent where `liveness` says.
 fn start_watched(
     first: Option<String>,
     observed: Observed,
     rest: Option<String>,
     watchdog: Watchdog,
+    user: user_feed::Watchdog,
     liveness: Liveness<Defaults>,
 ) -> (Result<LiveQueue, BoxError>, Binance) {
     log_lines::listen_everywhere();
@@ -216,7 +224,7 @@ fn start_watched(
         venue(url.clone(), url, rest),
         "BTCUSDT".to_string(),
         watchdog,
-        PATIENT,
+        user,
         observed,
         None,
         liveness,
@@ -284,35 +292,65 @@ fn losing_the_feed_before_the_start_fails_it() {
         PATIENT,
         Observed::default(),
         None,
-        common::always_current(),
+        silent_after_a_second(Duration::from_secs(1)),
     );
     let Err(error) = started else {
         panic!("started without market data")
     };
     let error = error.to_string();
     assert!(
-        error.starts_with("market data lost before the start: no candle for "),
+        error.starts_with("before the start: no sign of life for 1.")
+            && error.ends_with("s into the halt"),
         "{error}"
     );
 }
 
+/// The user data stream gone after the start, and refused from then on: the queue stops, and
+/// says why.
 #[test]
-#[should_panic(expected = "market data lost: no candle for ")]
-fn losing_the_feed_after_the_start_panics() {
-    let (mut queue, _binance) = started(Observed::default(), None);
-    queue.next_event();
+fn losing_the_user_data_stream_stops_the_queue() {
+    let hasty = user_feed::Watchdog {
+        give_up: Duration::from_secs(1),
+        down_after: Duration::from_secs(1),
+        ..PATIENT
+    };
+    let (queue, binance) = start_watched(
+        Some(candle_at(0)),
+        Observed::default(),
+        None,
+        WATCHDOG,
+        hasty,
+        common::always_current(),
+    );
+    let mut queue = holding_nothing(queue.unwrap());
+    binance.server.refuse_subscriptions(usize::MAX);
+    binance.user.send(Command::Drop);
+    assert!(queue.next_event().is_none());
+    let why = queue.stopped().unwrap();
+    assert!(
+        why.starts_with("user data stream lost: not subscribed for "),
+        "{why}"
+    );
 }
 
 /// Both streams subscribe, no candle comes: no start.
 #[test]
 fn the_start_waits_for_a_candle() {
-    let (started, _binance) = start(None, Observed::default(), None);
+    let (started, _binance) = start_watched(
+        None,
+        Observed::default(),
+        None,
+        WATCHDOG,
+        PATIENT,
+        silent_after_a_second(Duration::from_secs(1)),
+    );
     let Err(error) = started else {
         panic!("started without a candle")
     };
     let error = error.to_string();
     assert!(
-        error.starts_with("market data lost before the start: no candle for "),
+        error.starts_with("before the start: no sign of life for 1.")
+            && error.ends_with("s into the halt"),
         "{error}"
     );
 }
@@ -355,7 +393,7 @@ fn the_start_waits_for_the_user_data_stream() {
     };
     let error = error.to_string();
     assert!(
-        error.starts_with("user data stream lost before the start: not subscribed for "),
+        error.starts_with("before the start: user data stream lost: not subscribed for "),
         "{error}"
     );
 }
@@ -600,48 +638,6 @@ fn candles_come_out_while_a_timer_is_pending() {
     assert_eq!(event.ts(), at);
 }
 
-/// Market data down is an error; back is for the notifications. Down after 1.5 s without a
-/// candle: checked as the second silent connection is given up, about 2 s in.
-#[test]
-fn market_data_down_is_an_error_and_back_is_for_the_notifications() {
-    let watchdog = Watchdog {
-        down_after: Duration::from_millis(1500),
-        ..WATCHDOG
-    };
-    let (queue, mut binance) = start_watched(
-        Some(candle_at(0)),
-        Observed::default(),
-        None,
-        watchdog,
-        common::always_current(),
-    );
-    let mut queue = holding_nothing(queue.unwrap());
-    let runtime = Runtime::new().unwrap();
-    let server = std::thread::spawn(move || {
-        runtime.block_on(async {
-            // Kept open: a connection dropped by the server would be the SDK's to reconnect.
-            let second = binance.server.next_connection().await;
-            let mut third = binance.server.next_connection().await;
-            third.next_received().await;
-            third.send(Command::Send(trade_at(3)));
-            (binance, second, third)
-        })
-    });
-    let lines = log_lines::with_targets(|| {
-        let event = queue.next_event().expect("the candle after the silence");
-        assert!(matches!(event.kind(), Kind::MarketData(_)), "{event:?}");
-    });
-    let _kept = server.join().unwrap();
-    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("market data")).collect();
-    assert_eq!(
-        ours,
-        [
-            "ERROR binance_example::live: market data down: no candle for 2s",
-            "INFO notification: market data back after 2s",
-        ]
-    );
-}
-
 /// Counts the orders placed on Binance; answers each with an ack.
 fn counting_rest() -> (Runtime, Rest, Arc<AtomicUsize>) {
     let posts = Arc::new(AtomicUsize::new(0));
@@ -817,8 +813,6 @@ fn a_timer_started_while_simulating_counts_from_the_last_event() {
 /// Never replaces a connection within a test: silence is [`Liveness`]'s to judge.
 const STEADY: Watchdog = Watchdog {
     silence: Duration::from_secs(5),
-    give_up: Duration::from_secs(10),
-    down_after: Duration::from_secs(10),
     ..WATCHDOG
 };
 
@@ -834,7 +828,8 @@ fn silent_after_a_second(give_up_after: Duration) -> Liveness<Defaults> {
 }
 
 /// A second without a candle halts: the RMS refuses orders. The next candle ends the halt, and
-/// Binance's holdings come again before it.
+/// Binance's holdings come again before it. Silence is checked once a second, so the halt
+/// comes 1–2 s into it: the candle comes at 2.5 s.
 #[test]
 fn silence_halts_and_the_next_candle_ends_the_halt() {
     let observed = Observed::default();
@@ -843,17 +838,52 @@ fn silence_halts_and_the_next_candle_ends_the_halt() {
         observed.clone(),
         None,
         STEADY,
+        PATIENT,
         silent_after_a_second(Duration::from_secs(60)),
     );
     let mut queue = holding_nothing(queue.unwrap());
     let lines = log_lines::with_targets(|| {
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(1600));
+                std::thread::sleep(Duration::from_millis(2500));
                 binance.market.send(Command::Send(trade_at(1)));
             });
             assert_eq!(next_kind(&mut queue).1, "Binance holds 0");
             assert_eq!(next_kind(&mut queue).1, "candle");
+        });
+    });
+    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("halt")).collect();
+    assert_eq!(
+        ours,
+        [
+            "ERROR binance_example::live: halted: no sign of life from market data, orders refused; orders in flight looked up: 0",
+            "INFO notification: halt over: orders go out again",
+        ]
+    );
+    assert!(!observed.halted());
+}
+
+/// Binance's ping is a sign of life: halted, a ping ends the halt with what was done before it,
+/// orders to Binance, and Binance's holdings come again.
+#[test]
+fn a_ping_ends_the_halt() {
+    let observed = Observed::default();
+    let (queue, binance) = start_watched(
+        Some(candle_at(0)),
+        observed.clone(),
+        None,
+        STEADY,
+        PATIENT,
+        silent_after_a_second(Duration::from_secs(60)),
+    );
+    let mut queue = holding_nothing(queue.unwrap());
+    let lines = log_lines::with_targets(|| {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(2500));
+                binance.market.send(Command::Ping);
+            });
+            assert_eq!(next_kind(&mut queue).1, "Binance holds 0");
         });
     });
     let ours: Vec<&String> = lines.iter().filter(|l| l.contains("halt")).collect();
@@ -876,6 +906,7 @@ fn silence_into_the_halt_stops_the_run() {
         Observed::default(),
         None,
         STEADY,
+        PATIENT,
         silent_after_a_second(Duration::from_secs(1)),
     );
     let mut queue = holding_nothing(queue.unwrap());
@@ -909,6 +940,7 @@ fn a_failed_lookup_while_halted_stops_the_run() {
         Observed::default(),
         Some(rest.url.clone()),
         STEADY,
+        PATIENT,
         silent_after_a_second(Duration::from_secs(8)),
     );
     let mut queue = holding_nothing(queue.unwrap());

@@ -235,11 +235,8 @@ impl Executor {
         out.requests.push(ToVenue::Place { order, listed });
     }
 
-    /// An event of the user data feed. [`UserEvent::Invalid`] is the queue's to report.
-    ///
-    /// # Panics
-    ///
-    /// On [`UserEvent::Lost`]: without the stream, nothing follows our orders.
+    /// An event of the user data feed. [`UserEvent::Invalid`] is the queue's to report, and
+    /// [`UserEvent::Lost`] the queue's to end the run on.
     pub fn on_user(&mut self, event: UserEvent, out: &mut Out) {
         match event {
             UserEvent::Subscribed => {
@@ -268,12 +265,7 @@ impl Executor {
             UserEvent::Back { after } => {
                 tracing::info!(target: NOTIFY_TARGET, "user data stream back after {}s", after.as_secs());
             }
-            UserEvent::Lost { blind, reason } => {
-                panic!(
-                    "user data stream lost: not subscribed for {blind:?}; the last attempt: {reason}"
-                )
-            }
-            UserEvent::Invalid { .. } => {}
+            UserEvent::Lost { .. } | UserEvent::Invalid { .. } => {}
             UserEvent::Update(update) => self.on_update(update, out),
         }
     }

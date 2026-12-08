@@ -61,17 +61,18 @@ pub fn trade_at(s: i64) -> String {
 }
 
 /// Long enough for anything that happens on localhost.
-/// Every candle current and nothing ever silent: the recorded candles are days old, and
-/// orders go to Binance from the first.
+/// Every candle current: the recorded candles are days old, and orders go to Binance from the
+/// first. Nothing heard for 20 s stops the queue, so a test waiting for what never comes fails
+/// instead of hanging.
 #[allow(dead_code)]
 pub fn always_current() -> Liveness<Defaults> {
-    let never = Limits {
+    let limits = Limits {
         current_within: Duration::MAX,
         behind_after: Duration::MAX,
-        silent_after: Duration::MAX,
-        give_up_after: Duration::MAX,
+        silent_after: Duration::from_secs(10),
+        give_up_after: Duration::from_secs(10),
     };
-    Liveness::new(Defaults, never, jiff::Timestamp::now())
+    Liveness::new(Defaults, limits, jiff::Timestamp::now())
 }
 
 pub const SOON: Duration = Duration::from_secs(2);

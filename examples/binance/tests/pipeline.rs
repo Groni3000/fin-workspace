@@ -51,13 +51,11 @@ use tradeprim::quantity::Quantity;
 
 type Record = Tagged<Ohlcv>;
 
-/// Patient within a test, but a test whose servers stop sending fails within seconds.
+/// Patient within a test.
 const MARKET: feed::Watchdog = feed::Watchdog {
     silence: Duration::from_secs(3),
     backoff_min: Duration::from_millis(50),
     backoff_max: Duration::from_millis(200),
-    give_up: Duration::from_secs(6),
-    down_after: Duration::from_secs(6),
 };
 
 const USER: user_feed::Watchdog = user_feed::Watchdog {

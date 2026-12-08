@@ -553,17 +553,6 @@ fn only_market_orders() {
     assert!(out.requests.is_empty());
 }
 
-#[test]
-#[should_panic(expected = "user data stream lost")]
-fn losing_the_stream_panics() {
-    let (mut executor, mut out) = subscribed();
-    let lost = UserEvent::Lost {
-        blind: std::time::Duration::from_secs(600),
-        reason: Reason::NotSubscribed,
-    };
-    executor.on_user(lost, &mut out);
-}
-
 /// The rate-limit headers of a demo order's answer (2026-12-07), with `counts` for the used
 /// weight per minute, orders per 10 s and orders per day, as the SDK reads them.
 fn used(counts: [u32; 3]) -> Vec<binance_sdk::models::RestApiRateLimit> {

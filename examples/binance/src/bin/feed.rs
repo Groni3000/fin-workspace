@@ -1,8 +1,8 @@
-//! Prints the live 1-second candles of a symbol, with the feed's reconnects and gaps:
-//! `cargo run -p binance-example --bin feed -- <profile> <symbol>`.
+//! Prints the live 1-second candles of a symbol, with Binance's pings and the feed's reconnects
+//! and gaps: `cargo run -p binance-example --bin feed -- <profile> <symbol>`.
 //!
-//! Each line starts with the time it was received (UTC). Runs until Ctrl-C; exits with an error
-//! once the feed gives up.
+//! Each line starts with the time it was received (UTC). Runs until Ctrl-C: the feed never
+//! gives up.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -72,17 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             FeedEvent::Reconnecting { reason, after } => {
                 println!("{now}  reconnecting in {after:?}: {reason}");
             }
-            FeedEvent::Down { blind } => {
-                println!("{now}  down: no candle for {}s", blind.as_secs())
-            }
-            FeedEvent::Back { after } => println!("{now}  back after {}s", after.as_secs()),
-            FeedEvent::Lost { blind, reason } => {
-                return Err(format!(
-                    "no candle for {} s; the last attempt: {reason}",
-                    blind.as_secs()
-                )
-                .into());
-            }
+            FeedEvent::Ping => println!("{now}  ping"),
         }
     }
     bridge.finish().map_err(|_| "the bridge thread panicked")?;

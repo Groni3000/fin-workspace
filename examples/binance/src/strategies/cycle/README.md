@@ -80,8 +80,8 @@ Ctrl-C stops it wherever it is, and whatever it holds then stays held.
 
 If the profile has a `telegram` table (see `profiles.example.toml`), every error line goes to
 that chat, under `cycle-<profile>`, and so does the error or panic that stops the run, or the
-`done: …` line of a run that finishes. So does market data, or the stream that follows our
-orders, being down for 30 s, and its coming back. Lines that come together go in one message,
+`done: …` line of a run that finishes. So does the stream that follows our orders being down
+for 30 s, and its coming back. Lines that come together go in one message,
 one a second at most. Without the table nothing is sent, and the start says
 `notifications: off`.
 
@@ -89,8 +89,9 @@ Orders go to Binance only while candles are current: one that comes more than 2 
 closed means the run is behind, and orders go to a simulator, as in a backtest, until candles
 are current again (then from what Binance really holds). Nothing from market data for 30 s
 halts the run: every order is refused, and the orders in flight are looked up on Binance. The
-next candle ends the halt. Still nothing 10 minutes in, or a lookup that fails while halted, and
-the run ends with an error. Each of these changes goes to the `telegram` chat.
+next candle ends the halt, or Binance's ping (it comes about every 20 s). Still nothing
+10 minutes in, or a lookup that fails while halted, and the run ends with an error. So does
+the stream that follows our orders being gone for 10 minutes. Each of these changes goes to the `telegram` chat.
 
 ## Stopping and starting again
 

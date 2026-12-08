@@ -93,10 +93,10 @@ impl Venue {
 ///
 /// - Candles without trades are skipped: they repeat the last price.
 /// - A message that doesn't parse is a [`Kind::FeedError`] at the current time.
-/// - Gaps and reconnects are logged, nothing more. Market data down for the watchdog's
-///   `down_after` is an error, and its coming back a line for the notifications.
-/// - [`FeedEvent::Lost`] and [`UserEvent::Lost`] panic: without market data, or without the
-///   stream that follows our orders, the run can't go on.
+/// - Gaps and reconnects are logged, nothing more. Candles and pings are the market data's signs
+///   of life, for [`Liveness`].
+/// - While the user data stream isn't subscribed, the executor refuses orders, and looks up
+///   those in flight once it is again. Lost ([`UserEvent::Lost`]), the queue stops.
 /// - What it answers a request with itself (a reject) waits behind what has already come in:
 ///   an OMS answering a reject with a new order mustn't keep the feeds waiting.
 /// - Orders go where [`Liveness`] says: to Binance while candles are current, to a simulator
@@ -107,7 +107,8 @@ impl Venue {
 /// - A timer, and what the simulator schedules, go out at their time: before a candle that
 ///   opened later, or once the wall clock is there.
 /// - Halted ([`Action::Halt`]), the RMS refuses every order ([`Observed::set_halted`]), and
-///   every order in flight is looked up on Binance. A lookup that fails while halted is
+///   every order in flight is looked up on Binance. Only a current or a late candle ends it,
+///   or a ping, as [`Liveness`] says. A lookup that fails while halted is
 ///   [`Liveness::refresh_failed`].
 /// - Told to stop ([`Action::Stop`]), it hands out nothing more: [`LiveQueue::stopped`] says
 ///   why.
@@ -149,8 +150,8 @@ impl<P: OnFeed> LiveQueue<P> {
     /// is what Binance holds at the start. `liveness` decides where orders go.
     ///
     /// Returns once the user data stream has subscribed and the first candle has come, empty or
-    /// not: before that, an order couldn't be followed. Fails if a feed gives up first, after
-    /// its watchdog's `give_up`.
+    /// not: before that, an order couldn't be followed. Fails if it's told to stop first: by
+    /// `liveness`, or as the user data stream is lost.
     pub fn start(
         venue: Venue,
         symbol: String,
@@ -203,21 +204,20 @@ impl<P: OnFeed> LiveQueue<P> {
     fn until_up(&mut self) -> Result<(), String> {
         let (mut subscribed, mut candle) = (false, false);
         while !(subscribed && candle) {
-            let incoming = self
-                .bridge
-                .recv()
-                .map_err(|_| "the feeds' thread has ended".to_string())?;
+            let wall = wall();
+            self.tick(wall);
+            if let Some(why) = &self.stopped {
+                return Err(format!("before the start: {why}"));
+            }
+            let wait = u64::try_from(self.next_tick - wall).unwrap_or(0);
+            let incoming = match self.bridge.recv_timeout(Duration::from_nanos(wait)) {
+                Ok(incoming) => incoming,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("the feeds' thread has ended".to_string());
+                }
+            };
             match &incoming {
-                Incoming::Market(FeedEvent::Lost { blind, reason }) => {
-                    return Err(format!(
-                        "market data lost before the start: no candle for {blind:?}; the last attempt: {reason}"
-                    ));
-                }
-                Incoming::User(UserEvent::Lost { blind, reason }) => {
-                    return Err(format!(
-                        "user data stream lost before the start: not subscribed for {blind:?}; the last attempt: {reason}"
-                    ));
-                }
                 Incoming::Market(FeedEvent::Kline(_)) => candle = true,
                 Incoming::User(UserEvent::Subscribed) => subscribed = true,
                 _ => {}
@@ -237,6 +237,11 @@ impl<P: OnFeed> LiveQueue<P> {
             }
             Incoming::User(UserEvent::Update(Update::Balances(free))) => {
                 self.observed.on_balances(&free);
+            }
+            Incoming::User(UserEvent::Lost { blind, reason }) => {
+                self.stopped = Some(format!(
+                    "user data stream lost: not subscribed for {blind:?}; the last attempt: {reason}"
+                ));
             }
             Incoming::User(event) => self.executor.on_user(event, &mut out),
             Incoming::Venue(reply) => self.executor.on_reply(self.now, reply, &mut out),
@@ -271,14 +276,10 @@ impl<P: OnFeed> LiveQueue<P> {
             FeedEvent::Reconnecting { reason, after } => {
                 tracing::warn!(%reason, after = ?after, "reconnecting");
             }
-            FeedEvent::Down { blind } => {
-                tracing::error!("market data down: no candle for {}s", blind.as_secs());
-            }
-            FeedEvent::Back { after } => {
-                tracing::info!(target: NOTIFY_TARGET, "market data back after {}s", after.as_secs());
-            }
-            FeedEvent::Lost { blind, reason } => {
-                panic!("market data lost: no candle for {blind:?}; the last attempt: {reason}")
+            FeedEvent::Ping => {
+                if let Some(action) = self.liveness.sign_of_life(Timestamp::now()) {
+                    self.on_action(action);
+                }
             }
         }
     }

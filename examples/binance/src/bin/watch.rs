@@ -3,7 +3,8 @@
 //!
 //! Prints each event at its time (a candle's open time) and how long after that it arrived. The
 //! engine's logs, with the feed's gaps and reconnects, go to `examples/binance/logs/`. Runs until
-//! Ctrl-C; panics once the feed gives up.
+//! Ctrl-C; ends with an error once market data is silent too long, or the stream that follows
+//! our orders is gone.
 
 use std::path::Path;
 use std::process::ExitCode;

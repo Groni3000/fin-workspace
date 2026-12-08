@@ -11,7 +11,9 @@
 //!   disconnected for good.
 //!
 //! Candles are followed across connections by a [`GapTracker`]: a gap is reported before the
-//! candle after it, and repeated candles are dropped.
+//! candle after it, and repeated candles are dropped. Binance's pings are passed on too: with
+//! the candles, they are the signs of life a [`Liveness`](engine::liveness::Liveness) judges
+//! the feed by. The feed itself never gives up.
 
 use std::fmt::{self, Display};
 use std::future::Future;
@@ -43,7 +45,7 @@ const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The SDK's error once it has stopped reconnecting.
 const GAVE_UP: &str = "permanently failed";
 
-/// When to replace a connection, how long to wait between attempts, and when to stop trying.
+/// When to replace a connection, and how long to wait between attempts.
 #[derive(Debug, Clone, Copy)]
 pub struct Watchdog {
     /// No sign of life (a candle or a ping) for this long: the connection is replaced. Longer
@@ -55,13 +57,6 @@ pub struct Watchdog {
     /// back to this after a candle.
     pub backoff_min: Duration,
     pub backoff_max: Duration,
-    /// No candle for this long: the feed ends with [`FeedEvent::Lost`]. Checked as each attempt
-    /// ends, so the end comes up to one wait and one attempt later: a connect gives up after
-    /// 10 s, a silent connection after `silence` plus up to 5 s to disconnect.
-    pub give_up: Duration,
-    /// No candle for this long: [`FeedEvent::Down`], once; [`FeedEvent::Back`] with the next
-    /// candle. Checked as each attempt ends, like `give_up`.
-    pub down_after: Duration,
 }
 
 /// When this feed's 1-second candles are current, and when it's silent, for
@@ -80,8 +75,6 @@ impl Default for Watchdog {
             silence: Duration::from_secs(5),
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
-            give_up: Duration::from_secs(10 * 60),
-            down_after: Duration::from_secs(30),
         }
     }
 }
@@ -101,20 +94,8 @@ pub enum FeedEvent {
         reason: Reason,
         after: Duration,
     },
-    /// No candle for [`Watchdog::down_after`]: sent once, before the reconnect.
-    Down {
-        blind: Duration,
-    },
-    /// The first candle after [`FeedEvent::Down`], before it; `after` this long without one.
-    Back {
-        after: Duration,
-    },
-    /// No candle for [`Watchdog::give_up`]; the feed has ended. The last event. `reason`: why
-    /// the last attempt ended.
-    Lost {
-        blind: Duration,
-        reason: Reason,
-    },
+    /// Binance's ping: the connection is alive.
+    Ping,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,8 +129,7 @@ pub fn streams(env: Env) -> Result<WebsocketStreamsHandle, ConfigBuildError> {
 }
 
 /// Sends the 1-second candles of `symbol` (as Binance spells it, e.g. `BTCUSDT`) until `stop`
-/// completes, `events` is closed, or [`Watchdog::give_up`] passes without a candle. Replaces the
-/// connection when [`Watchdog`] says so. `events` may carry more than candles: anything a
+/// completes or `events` is closed. Replaces the connection when [`Watchdog`] says so. `events` may carry more than candles: anything a
 /// [`FeedEvent`] turns into.
 pub async fn run<T: From<FeedEvent>>(
     streams: &WebsocketStreamsHandle,
@@ -162,7 +142,6 @@ pub async fn run<T: From<FeedEvent>>(
     let mut backoff = watchdog.backoff_min;
     let mut tracker = GapTracker::new(SignedDuration::from_secs(1));
     let mut last_candle = Instant::now();
-    let mut down = false;
     loop {
         let connected = tokio::select! {
             connected = connect(streams, symbol) => connected,
@@ -173,7 +152,7 @@ pub async fn run<T: From<FeedEvent>>(
             Ok((connection, mut sdk_events)) => {
                 let before = last_candle;
                 let ended = tokio::select! {
-                    ended = watch(&mut sdk_events, watchdog.silence, events, &mut tracker, &mut last_candle, &mut down) => ended,
+                    ended = watch(&mut sdk_events, watchdog.silence, events, &mut tracker, &mut last_candle) => ended,
                     () = &mut stop => None,
                 };
                 if last_candle > before {
@@ -188,17 +167,6 @@ pub async fn run<T: From<FeedEvent>>(
                 }
             }
         };
-        let blind = last_candle.elapsed();
-        if blind >= watchdog.give_up {
-            let _ = events.send(FeedEvent::Lost { blind, reason }.into());
-            return;
-        }
-        if !down && blind >= watchdog.down_after {
-            down = true;
-            if events.send(FeedEvent::Down { blind }.into()).is_err() {
-                return;
-            }
-        }
         let after = backoff;
         backoff = (backoff * 2).min(watchdog.backoff_max);
         if events
@@ -241,7 +209,6 @@ async fn watch<T: From<FeedEvent>>(
     events: &Sender<T>,
     tracker: &mut GapTracker,
     last_candle: &mut Instant,
-    down: &mut bool,
 ) -> Option<Reason> {
     let mut deadline = Instant::now() + silence;
     loop {
@@ -252,11 +219,6 @@ async fn watch<T: From<FeedEvent>>(
         let out = match event {
             WebsocketEvent::Message(raw) => match kline::parse(&raw) {
                 Ok(Message::Kline(k)) => {
-                    if *down {
-                        *down = false;
-                        let after = last_candle.elapsed();
-                        events.send(FeedEvent::Back { after }.into()).ok()?;
-                    }
                     *last_candle = Instant::now();
                     deadline = *last_candle + silence;
                     match tracker.see(k.candle.timestamp()) {
@@ -272,7 +234,7 @@ async fn watch<T: From<FeedEvent>>(
             },
             WebsocketEvent::Ping => {
                 deadline = Instant::now() + silence;
-                continue;
+                FeedEvent::Ping
             }
             WebsocketEvent::Error(e) if e.contains(GAVE_UP) => return Some(Reason::GaveUp(e)),
             // The SDK reconnects by itself after the rest.

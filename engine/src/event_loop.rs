@@ -28,11 +28,9 @@ use crate::{
 ///
 /// Returns the OMS and the portfolio as they are at the end.
 ///
-/// Backtests and replays only, for now.
-///
-/// In live trading real time data can lag. So when we fall behind
-/// wall clock, we need to switch to simulated executor and when
-/// we get caught back - we switch to live one. That is not present right now.
+/// The same for a backtest and a live run. Live, where orders go (to the venue, or to a
+/// simulator while the data is behind) is the queue's choice, by a
+/// [`Liveness`](crate::liveness::Liveness): the loop doesn't know.
 pub fn run<Q, S, R>(
     queue: &mut Q,
     strategy: &mut S,

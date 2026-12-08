@@ -19,8 +19,6 @@ const QUICK: Watchdog = Watchdog {
     silence: Duration::from_millis(300),
     backoff_min: Duration::from_millis(50),
     backoff_max: Duration::from_millis(200),
-    give_up: Duration::from_secs(60),
-    down_after: Duration::from_secs(60),
 };
 
 const fn ms(n: u64) -> Duration {
@@ -279,63 +277,10 @@ async fn a_gap_across_a_fresh_connection_is_reported() {
     feed.stop().await;
 }
 
-/// The feed ends by itself, with `Lost` as its last event.
+/// A ping counts as a sign of life: a connection that pings but sends no candle is kept. Each
+/// ping is passed on.
 #[tokio::test(flavor = "current_thread")]
-async fn no_candle_for_too_long_ends_the_feed() {
-    let watchdog = Watchdog {
-        give_up: ms(400),
-        ..QUICK
-    };
-    let mut feed = Feed::start(unreachable_url().await, watchdog);
-    let ended = async {
-        loop {
-            match feed.next_event().await {
-                FeedEvent::Reconnecting { reason, .. } => {
-                    assert!(matches!(reason, Reason::ConnectFailed(_)), "{reason:?}")
-                }
-                FeedEvent::Lost { blind, reason } => {
-                    assert!(matches!(reason, Reason::ConnectFailed(_)), "{reason:?}");
-                    break blind;
-                }
-                other => panic!("expected a reconnect or the end, got {other:?}"),
-            }
-        }
-    };
-    let blind = timeout(SOON, ended).await.expect("the end in time");
-    assert!(blind >= ms(400), "{blind:?}");
-    timeout(SOON, feed.task)
-        .await
-        .expect("ended in time")
-        .unwrap();
-    assert!(feed.events.try_recv().is_err(), "events after the end");
-}
-
-/// Blind time counts from the last candle, not from the start.
-#[tokio::test(flavor = "current_thread")]
-async fn a_candle_restarts_the_blind_time() {
-    let watchdog = Watchdog {
-        give_up: ms(500),
-        ..QUICK
-    };
-    let mut server = Server::start().await;
-    let mut feed = Feed::start(server.url.clone(), watchdog);
-    let mut first = server.next_connection().await;
-    first.assert_subscribed().await;
-    first.send(Command::Send(candle_at(0)));
-    assert_eq!(feed.next_candle_open().await, CANDLE_OPEN);
-    assert_eq!(feed.next_reconnect().await, (Reason::Silence, ms(50)));
-
-    let mut second = server.next_connection().await;
-    second.assert_subscribed().await;
-    second.send(Command::Send(candle_at(1)));
-    assert_eq!(feed.next_candle_open().await, "2026-11-26T01:46:06Z");
-    assert_eq!(feed.next_reconnect().await, (Reason::Silence, ms(50)));
-    feed.stop().await;
-}
-
-/// A ping counts as a sign of life: a connection that pings but sends no candle is kept.
-#[tokio::test(flavor = "current_thread")]
-async fn a_ping_keeps_a_quiet_connection() {
+async fn a_ping_keeps_a_quiet_connection_and_is_passed_on() {
     let mut server = Server::start().await;
     let mut feed = Feed::start(server.url.clone(), QUICK);
     let mut connection = server.next_connection().await;
@@ -345,53 +290,13 @@ async fn a_ping_keeps_a_quiet_connection() {
         connection.send(Command::Ping);
         sleep(ms(200)).await;
     }
+    for _ in 0..5 {
+        let event = feed.events.try_recv();
+        assert!(matches!(event, Ok(FeedEvent::Ping)), "{event:?}");
+    }
     let next = feed.events.try_recv();
     assert!(next.is_err(), "unexpected event {next:?}");
 
     assert_eq!(feed.next_reconnect().await, (Reason::Silence, ms(50)));
-    feed.stop().await;
-}
-
-/// No candle for `down_after`: `Down` once, however many reconnects follow; `Back` before the
-/// next candle.
-#[tokio::test(flavor = "current_thread")]
-async fn down_once_then_back_with_the_next_candle() {
-    let watchdog = Watchdog {
-        down_after: ms(500),
-        ..QUICK
-    };
-    let mut server = Server::start().await;
-    let mut feed = Feed::start(server.url.clone(), watchdog);
-    let mut first = server.next_connection().await;
-    first.assert_subscribed().await;
-    first.send(Command::Send(candle_at(0)));
-    assert_eq!(feed.next_candle_open().await, CANDLE_OPEN);
-
-    // Silence 300 ms, then reconnects 50, 100, 200 ms apart with 300 ms of silence each.
-    // Kept open: a connection dropped by the server would be the SDK's to reconnect.
-    let mut kept = vec![first];
-    let blind = loop {
-        kept.push(server.next_connection().await);
-        match feed.next_event().await {
-            FeedEvent::Reconnecting { .. } => continue,
-            FeedEvent::Down { blind } => break blind,
-            other => panic!("expected a reconnect or down, got {other:?}"),
-        }
-    };
-    assert!(blind >= ms(500) && blind < ms(1500), "{blind:?}");
-    assert_eq!(kept.len(), 3);
-    // The third connection, made after `Down`, stays silent too: a reconnect, no second `Down`.
-    assert_eq!(feed.next_reconnect().await, (Reason::Silence, ms(100)));
-    assert_eq!(feed.next_reconnect().await, (Reason::Silence, ms(200)));
-
-    let mut fourth = server.next_connection().await;
-    fourth.assert_subscribed().await;
-    fourth.send(Command::Send(candle_at(1)));
-    let after = match feed.next_event().await {
-        FeedEvent::Back { after } => after,
-        other => panic!("expected back, got {other:?}"),
-    };
-    assert!(after > blind, "{after:?} after {blind:?}");
-    assert_eq!(feed.next_candle_open().await, "2026-11-26T01:46:06Z");
     feed.stop().await;
 }
