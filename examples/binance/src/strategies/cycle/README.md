@@ -53,7 +53,7 @@ queue, and a printout of every event. It has two modes; both run the same `Cycle
 ### Backtest
 
 ```sh
-cargo run -p binance-example --bin cycle -- backtest examples/binance/recordings/demo-BTCUSDT-kline_1s-1795657565.tsv 0.0002
+cargo run -p binance-example --bin cycle -- backtest examples/binance/tests/fixtures/demo-BTCUSDT-kline_1s-1795657565.tsv 0.0002
 ```
 
 Arguments: a recording of the market data stream, quantity, and cycles (3 if left out). The

@@ -9,7 +9,7 @@ use engine::telemetry::SimClock;
 use mdata::{Candle, HasTimestamp};
 use tradeprim::quantity::Quantity;
 
-const DEMO: &str = include_str!("../recordings/demo-BTCUSDT-kline_1s-1795657565.tsv");
+const DEMO: &str = include_str!("fixtures/demo-BTCUSDT-kline_1s-1795657565.tsv");
 
 /// Lines `numbers` of the demo recording, counted from 1.
 fn lines(numbers: &[usize]) -> String {
