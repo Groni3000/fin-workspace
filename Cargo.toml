@@ -11,6 +11,10 @@ members = [
 exclude = ["comptime_test"]
 resolver = "2"
 
+# One version for every library crate: they are released together, changed or not.
+[workspace.package]
+version = "0.2.0"
+
 # lab/how_to_profile.md.
 [profile.profiling]
 inherits = "release"
