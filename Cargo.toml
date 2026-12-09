@@ -3,7 +3,12 @@
 members = [
     "instrid",
     "futchain",
-    "tradeprim", "oms", "lab", "indicators", "engine", "mdata",
+    "tradeprim",
+    "oms",
+    "lab",
+    "indicators",
+    "engine",
+    "mdata",
     "examples/binance",
 ]
 # Gitignored scratch crate: listing it as a member makes every cargo command
@@ -13,9 +18,9 @@ resolver = "2"
 
 # One version for every library crate: they are released together, changed or not.
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0-rc.1"
 
 # lab/how_to_profile.md.
 [profile.profiling]
 inherits = "release"
-debug = 1 # line tables: enough to symbolicate, far smaller than full DWARF
+debug = 1            # line tables: enough to symbolicate, far smaller than full DWARF
