@@ -39,6 +39,14 @@ const WATCHDOG: Watchdog = Watchdog {
 };
 
 /// Never gives up within a test.
+/// The template's limits for testnet's 1-second candles.
+const TESTNET: Limits = Limits {
+    current_within: Duration::from_secs(2),
+    behind_after: Duration::from_secs(10),
+    silent_after: Duration::from_secs(30),
+    give_up_after: Duration::from_secs(10 * 60),
+};
+
 const PATIENT: user_feed::Watchdog = user_feed::Watchdog {
     check_every: Duration::from_secs(60),
     backoff_min: Duration::from_millis(50),
@@ -155,7 +163,7 @@ fn holding_nothing(mut queue: LiveQueue) -> LiveQueue {
 /// [`started`], judging candles as Binance's 1-second ones are: [`candle_at`]'s are days old,
 /// so orders go to the simulator.
 fn started_behind(rest: Option<String>) -> (LiveQueue, Binance) {
-    started_judging(rest, feed::LIMITS)
+    started_judging(rest, TESTNET)
 }
 
 /// [`started_behind`], judging candles by `limits`.
@@ -739,7 +747,7 @@ fn falling_behind_sends_orders_to_the_simulator_again() {
     let limits = Limits {
         current_within: Duration::from_secs(2),
         behind_after: Duration::from_secs(2),
-        ..feed::LIMITS
+        ..TESTNET
     };
     let (mut queue, binance) = started_judging(Some(rest.url.clone()), limits);
     let second = just_closed();
@@ -774,7 +782,7 @@ fn binance_holds_what_our_fills_there_add_up_to() {
     let limits = Limits {
         current_within: Duration::from_secs(2),
         behind_after: Duration::from_secs(2),
-        ..feed::LIMITS
+        ..TESTNET
     };
     let (mut queue, binance) = started_judging(Some(rest.url.clone()), limits);
     let second = just_closed();
@@ -1023,7 +1031,7 @@ fn start_on_recording(
     let impatient = Limits {
         silent_after: Duration::from_secs(5),
         give_up_after: Duration::from_secs(5),
-        ..feed::LIMITS
+        ..TESTNET
     };
     let queue = LiveQueue::start(
         venue(nowhere, url, rest),

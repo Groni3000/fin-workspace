@@ -69,7 +69,7 @@ fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         user_feed::Watchdog::default(),
         Observed::default(),
         None,
-        Liveness::new(Defaults, feed::LIMITS, Timestamp::now()),
+        Liveness::new(Defaults, profile.liveness, Timestamp::now()),
     )?;
     run(
         &mut queue,

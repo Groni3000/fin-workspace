@@ -34,7 +34,6 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::Env;
 use crate::gap::{Gap, GapTracker, Seen};
 use crate::kline::{self, Kline, Message, ParseError};
-use engine::liveness::Limits;
 
 /// How long the SDK waits before reconnecting by itself. Each second waited is a candle missed.
 const SDK_RECONNECT_DELAY_MS: u64 = 1000;
@@ -58,16 +57,6 @@ pub struct Watchdog {
     pub backoff_min: Duration,
     pub backoff_max: Duration,
 }
-
-/// When this feed's 1-second candles are current, and when it's silent, for
-/// [`Liveness`](engine::liveness::Liveness). Testnet's candles come up to about 1.2 s after they
-/// close; a ping comes about every 20 s, a candle every second.
-pub const LIMITS: Limits = Limits {
-    current_within: Duration::from_secs(2),
-    behind_after: Duration::from_secs(10),
-    silent_after: Duration::from_secs(30),
-    give_up_after: Duration::from_secs(10 * 60),
-};
 
 impl Default for Watchdog {
     fn default() -> Self {

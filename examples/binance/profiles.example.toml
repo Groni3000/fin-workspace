@@ -14,6 +14,10 @@
 #
 # Keys are per environment: a testnet key does not work on demo or live.
 #
+# Required, per profile: a `liveness` table, saying when the market data is current, behind,
+# silent or gone. None of its limits has a default: none fits every feed. Durations are written
+# like "2s", "10s", "10m". The testnet profile explains each.
+#
 # Optional, per profile: a `telegram` table sends every error line of a run (`cycle`) to a
 # Telegram chat. Leave it out and nothing is sent. To set it up:
 #   1. Create a bot with @BotFather; it gives the bot's token. Put the token alone in a file
@@ -28,15 +32,50 @@ private_key_path = "/home/<you>/.config/fin-workspace/binance/testnet-ed25519.pe
 # Only if the PEM file is encrypted. The passphrase does not go in a file next to the key.
 # private_key_passphrase_env = "BINANCE_TESTNET_KEY_PASSPHRASE"
 
+[testnet.liveness]
+# A candle that arrives at most this long after its close is current: orders go to Binance.
+# Example: the BTCUSDT 1-second candle opened at 12:00:00 closes at 12:00:01; arriving at
+# 12:00:02.2 it is 1.2 s late (testnet's usual worst), current.
+current_within = "2s"
+# Once current, a candle is behind only when it arrives later than this after its close: orders
+# go to the simulator until candles are within current_within again.
+# Example: candles read from a recording at the start are hours old, behind: the strategy
+# catches up on them without sending orders. Between the two limits nothing switches, so a
+# candle 5 s late after current ones doesn't flip it back and forth.
+behind_after = "10s"
+# No candle and no ping for this long: halt. Orders are refused, and those in flight are looked
+# up on Binance.
+# Example: this machine lost the network, and replacing the connection (after 5 s without a
+# sign of life) keeps failing. A quiet market doesn't trigger it: a 1-second candle comes every
+# second, empty ones too, and a ping about every 20 s.
+silent_after = "30s"
+# Still silent this long into the halt: the run stops with an error.
+# Example: the network didn't come back within 10 minutes.
+give_up_after = "10m"
+
 [demo]
 env = "demo"
 api_key_path = "/home/<you>/.config/fin-workspace/binance/demo-api-key"
 private_key_path = "/home/<you>/.config/fin-workspace/binance/demo-ed25519.pem"
 
+[demo.liveness]
+# As testnet's: see the comments there.
+current_within = "2s"
+behind_after = "10s"
+silent_after = "30s"
+give_up_after = "10m"
+
 [live]
 env = "live"
 api_key_path = "/home/<you>/.config/fin-workspace/binance/live-api-key"
 private_key_path = "/home/<you>/.config/fin-workspace/binance/live-ed25519.pem"
+
+[live.liveness]
+# As testnet's: see the comments there.
+current_within = "2s"
+behind_after = "10s"
+silent_after = "30s"
+give_up_after = "10m"
 
 # [live.telegram]
 # token_path = "/home/<you>/.config/fin-workspace/telegram-bot-token"

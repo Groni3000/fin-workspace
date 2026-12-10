@@ -136,7 +136,7 @@ pub fn startup(
         user_feed::Watchdog::default(),
         observed,
         Some(journal),
-        Liveness::new(Defaults, feed::LIMITS, Timestamp::now()),
+        Liveness::new(Defaults, profile.liveness, Timestamp::now()),
     )?;
     Ok(Started {
         listed: ours,

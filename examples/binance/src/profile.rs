@@ -1,8 +1,10 @@
-//! Connection profiles from `profiles.toml`: which environment, and the keys for it.
+//! Connection profiles from `profiles.toml`: which environment, the keys for it, and when its
+//! market data counts as current, behind, silent or gone.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug, Display};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use binance_sdk::config::{
     ConfigurationRestApi, ConfigurationRestApiBuilder, ConfigurationWebsocketApi,
@@ -10,6 +12,8 @@ use binance_sdk::config::{
 };
 use binance_sdk::models::ConfigBuildError;
 use binance_sdk::spot::rest_api::RestApi;
+use engine::liveness::Limits;
+use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::Env;
@@ -19,6 +23,8 @@ use crate::Env;
 pub struct Profile {
     pub env: Env,
     pub keys: Keys,
+    /// When the market data is current, behind, silent or gone: the `liveness` table.
+    pub liveness: Limits,
     /// Where error lines go; none without a `telegram` table.
     pub telegram: Option<Telegram>,
 }
@@ -65,7 +71,47 @@ struct RawProfile {
     api_key_path: PathBuf,
     private_key_path: PathBuf,
     private_key_passphrase_env: Option<String>,
+    liveness: RawLiveness,
     telegram: Option<RawTelegram>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLiveness {
+    current_within: String,
+    behind_after: String,
+    silent_after: String,
+    give_up_after: String,
+}
+
+impl RawLiveness {
+    fn check(&self) -> Result<Limits, ProfileError> {
+        let duration = |key: &str, value: &str| {
+            value
+                .parse::<SignedDuration>()
+                .ok()
+                .and_then(|d| Duration::try_from(d).ok())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| {
+                    ProfileError::Liveness(format!(
+                        "liveness.{key} = \"{value}\": expected a duration like \"30s\" or \"5m\""
+                    ))
+                })
+        };
+        let limits = Limits {
+            current_within: duration("current_within", &self.current_within)?,
+            behind_after: duration("behind_after", &self.behind_after)?,
+            silent_after: duration("silent_after", &self.silent_after)?,
+            give_up_after: duration("give_up_after", &self.give_up_after)?,
+        };
+        if limits.behind_after < limits.current_within {
+            return Err(ProfileError::Liveness(format!(
+                "liveness.behind_after = \"{}\" is shorter than current_within = \"{}\": a candle in between would switch on every candle",
+                self.behind_after, self.current_within
+            )));
+        }
+        Ok(limits)
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,6 +140,8 @@ pub enum ProfileError {
     NoPassphrase {
         var: String,
     },
+    /// A `liveness` limit that can't be used.
+    Liveness(String),
 }
 
 impl Display for ProfileError {
@@ -121,6 +169,7 @@ impl Display for ProfileError {
                     "the private key's passphrase variable {var} is unset or empty"
                 )
             }
+            ProfileError::Liveness(why) => f.write_str(why),
         }
     }
 }
@@ -156,6 +205,7 @@ impl Profile {
                 available: profiles.into_keys().collect(),
             });
         };
+        let liveness = raw.liveness.check()?;
         let api_key_path = absolute("api_key_path", raw.api_key_path)?;
         let private_key_path = absolute("private_key_path", raw.private_key_path)?;
         let passphrase = match raw.private_key_passphrase_env {
@@ -189,6 +239,7 @@ impl Profile {
                 private_key,
                 passphrase,
             },
+            liveness,
             telegram,
         })
     }
@@ -256,7 +307,7 @@ mod tests {
 
         fn profile(&self, env: &str, extra: &str) -> String {
             format!(
-                "[p]\nenv = \"{env}\"\napi_key_path = \"{}\"\nprivate_key_path = \"{}\"\n{extra}",
+                "[p]\nenv = \"{env}\"\napi_key_path = \"{}\"\nprivate_key_path = \"{}\"\n{extra}\n{LIVENESS}",
                 self.0.join("api-key").display(),
                 self.0.join("key.pem").display()
             )
@@ -269,6 +320,9 @@ mod tests {
         }
     }
 
+    const LIVENESS: &str = "[p.liveness]\ncurrent_within = \"2s\"\nbehind_after = \"10s\"\n\
+                            silent_after = \"30s\"\ngive_up_after = \"10m\"\n";
+
     fn no_env(_: &str) -> Option<String> {
         None
     }
@@ -278,6 +332,15 @@ mod tests {
         let dir = Dir::new("loads");
         let profile = Profile::from_toml(&dir.profile("testnet", ""), "p", no_env).unwrap();
         assert_eq!(profile.env, Env::Testnet);
+        assert_eq!(
+            profile.liveness,
+            Limits {
+                current_within: Duration::from_secs(2),
+                behind_after: Duration::from_secs(10),
+                silent_after: Duration::from_secs(30),
+                give_up_after: Duration::from_secs(600),
+            }
+        );
         assert_eq!(profile.keys.api_key, "the-api-key");
         assert_eq!(profile.keys.private_key, b"PEM BYTES");
         assert_eq!(profile.keys.passphrase, None);
@@ -331,7 +394,7 @@ mod tests {
         let text = format!(
             "{}\n{}",
             dir.profile("testnet", ""),
-            dir.profile("demo", "").replace("[p]", "[q]")
+            dir.profile("demo", "").replace("[p", "[q")
         );
         let err = Profile::from_toml(&text, "live", no_env).unwrap_err();
         assert_eq!(err.to_string(), "no profile \"live\"; the file has: p, q");
@@ -364,7 +427,7 @@ mod tests {
         ];
         for (api_key_path, private_key_path, message) in cases {
             let text = format!(
-                "[p]\nenv = \"testnet\"\napi_key_path = \"{api_key_path}\"\nprivate_key_path = \"{private_key_path}\"\n"
+                "[p]\nenv = \"testnet\"\napi_key_path = \"{api_key_path}\"\nprivate_key_path = \"{private_key_path}\"\n{LIVENESS}"
             );
             let err = Profile::from_toml(&text, "p", no_env).unwrap_err();
             assert_eq!(err.to_string(), message);
@@ -389,7 +452,7 @@ mod tests {
         let profile = Profile::from_toml(&text, "p", |_| Some("secret".to_string())).unwrap();
         assert_eq!(
             format!("{profile:?}"),
-            "Profile { env: Live, keys: Keys { api_key: \"[REDACTED]\", private_key: \"[REDACTED]\", passphrase: Some(\"[REDACTED]\") }, telegram: None }"
+            "Profile { env: Live, keys: Keys { api_key: \"[REDACTED]\", private_key: \"[REDACTED]\", passphrase: Some(\"[REDACTED]\") }, liveness: Limits { current_within: 2s, behind_after: 10s, silent_after: 30s, give_up_after: 600s }, telegram: None }"
         );
     }
 
@@ -447,5 +510,86 @@ mod tests {
             matches!(err, ProfileError::Read { ref path, .. } if *path == dir.0.join("bot-token")),
             "{err:?}"
         );
+    }
+
+    fn with_liveness(dir: &Dir, table: &str) -> String {
+        dir.profile("testnet", "")
+            .replace(LIVENESS, &format!("[p.liveness]\n{table}"))
+    }
+
+    fn limits(current: &str, behind: &str, silent: &str, give_up: &str) -> String {
+        format!(
+            "current_within = \"{current}\"\nbehind_after = \"{behind}\"\n\
+             silent_after = \"{silent}\"\ngive_up_after = \"{give_up}\"\n"
+        )
+    }
+
+    #[test]
+    fn liveness_durations_as_people_write_them() {
+        let dir = Dir::new("liveness");
+        let text = with_liveness(&dir, &limits("1500ms", "1m 30s", "45 seconds", "1h"));
+        let profile = Profile::from_toml(&text, "p", no_env).unwrap();
+        assert_eq!(
+            profile.liveness,
+            Limits {
+                current_within: Duration::from_millis(1500),
+                behind_after: Duration::from_secs(90),
+                silent_after: Duration::from_secs(45),
+                give_up_after: Duration::from_secs(3600),
+            }
+        );
+    }
+
+    #[test]
+    fn liveness_is_required_and_checked() {
+        let dir = Dir::new("liveness-bad");
+        let cases = [
+            (String::new(), "missing field `current_within`"),
+            (
+                limits("two", "10s", "30s", "10m"),
+                "liveness.current_within = \"two\"",
+            ),
+            (limits("2s", "-10s", "30s", "10m"), "liveness.behind_after"),
+            (limits("2s", "10s", "0s", "10m"), "liveness.silent_after"),
+            (
+                limits("10s", "2s", "30s", "10m"),
+                "shorter than current_within",
+            ),
+            (
+                limits("2s", "10s", "30s", "10m") + "silence = \"1m\"\n",
+                "unknown field `silence`",
+            ),
+        ];
+        for (table, message) in cases {
+            let err = Profile::from_toml(&with_liveness(&dir, &table), "p", no_env).unwrap_err();
+            assert!(err.to_string().contains(message), "{table}: {err}");
+        }
+        let without = dir.profile("testnet", "").replace(LIVENESS, "");
+        let err = Profile::from_toml(&without, "p", no_env).unwrap_err();
+        assert!(
+            err.to_string().contains("missing field `liveness`"),
+            "{err}"
+        );
+    }
+
+    /// The template's limits are usable as written, in every profile.
+    #[test]
+    fn the_template_s_limits_parse() {
+        let template: BTreeMap<String, toml::Table> =
+            toml::from_str(include_str!("../profiles.example.toml")).unwrap();
+        assert_eq!(template.len(), 3);
+        for (name, profile) in template {
+            let raw: RawLiveness = profile["liveness"].clone().try_into().unwrap();
+            assert_eq!(
+                raw.check().unwrap(),
+                Limits {
+                    current_within: Duration::from_secs(2),
+                    behind_after: Duration::from_secs(10),
+                    silent_after: Duration::from_secs(30),
+                    give_up_after: Duration::from_secs(600),
+                },
+                "{name}"
+            );
+        }
     }
 }
