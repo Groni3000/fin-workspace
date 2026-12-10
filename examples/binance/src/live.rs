@@ -128,8 +128,10 @@ enum Opened {
 ///   ([`MarketExecutor`], as in a backtest) while they are behind. It starts behind. Each
 ///   order's answers come from where it went. A current candle sends orders to Binance only
 ///   once the strategy has had every candle that came before it (read at once from a
-///   recording, say) and the simulator owes nothing, and then a [`Kind::Held`] says what Binance holds: what the
-///   journal held at the start and our fills on Binance since.
+///   recording, say), the simulator owes nothing and no fill from Binance is waiting to go
+///   out, and then a [`Kind::Held`] says what Binance holds: what the journal held at the start
+///   and our fills on Binance since. A halt that began while orders went to Binance doesn't
+///   switch again when it ends.
 /// - A timer, and what the simulator schedules, go out at their time: before a candle that
 ///   opened later, or once the wall clock is there.
 /// - Halted ([`Action::Halt`]), the RMS refuses every order ([`Observed::set_halted`]), and
@@ -355,6 +357,8 @@ impl<P: OnFeed> LiveQueue<P> {
             tracing::info!(target: NOTIFY_TARGET, "halt over: orders go out again");
         }
         match action {
+            // Back from a halt that began while orders went to Binance: they still do.
+            Action::Trade if self.to_binance => {}
             Action::Trade => {
                 let before = self
                     .ready
@@ -386,12 +390,17 @@ impl<P: OnFeed> LiveQueue<P> {
     }
 
     /// Orders go to Binance, if that's due, the strategy has had the candles before the
-    /// current one, and the simulator owes nothing.
+    /// current one, the simulator owes nothing, and no fill from Binance is waiting to go out:
+    /// `held` counts it already, and a `Held` ahead of it would have it counted twice.
     fn switch_when_owed_nothing(&mut self) {
         let owes = !self.heap.is_empty()
             || !self.sim.pending_orders().is_empty()
             || self.sim.working_orders().values().any(|w| !w.is_empty());
-        if self.switching != Some(0) || owes {
+        let fill_waiting = self
+            .ready
+            .iter()
+            .any(|(_, kind)| matches!(kind, Kind::Exec(ExecEvent::Fill(_))));
+        if self.switching != Some(0) || owes || fill_waiting {
             return;
         }
         self.switching = None;
@@ -544,3 +553,136 @@ impl<E: Display> Display for Invalid<E> {
 }
 
 impl<E: fmt::Debug + Display> std::error::Error for Invalid<E> {}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BinaryHeap, VecDeque};
+    use std::time::Duration;
+
+    use engine::event::{EventSource, Kind};
+    use engine::liveness::{Action, Defaults, Limits, Liveness};
+    use engine::sim::MarketExecutor;
+    use engine::timers::Pending;
+    use foldhash::{HashMap, HashMapExt};
+    use jiff::{SignedDuration, Timestamp};
+    use mdata::Tagged;
+    use mdata::ohlcv::Ohlcv;
+    use oms::fill::Fill;
+    use oms::order::OrderBuilder;
+    use oms::protocol::ExecEvent;
+    use tradeprim::Side;
+    use tradeprim::price::Price;
+    use tradeprim::quantity::Quantity;
+    use tradeprim::volume::Volume;
+
+    use super::{Incoming, LiveQueue, wall};
+    use crate::backtest::LATENCY_NS;
+    use crate::bridge;
+    use crate::executor::{Executor, Out};
+    use crate::feed::FeedEvent;
+    use crate::instruments;
+    use crate::kline::Kline;
+    use crate::rms::Observed;
+
+    const LIMITS: Limits = Limits {
+        current_within: Duration::from_secs(2),
+        behind_after: Duration::from_secs(10),
+        silent_after: Duration::from_secs(30),
+        give_up_after: Duration::from_secs(600),
+    };
+
+    /// A queue on a bridge whose task does nothing: the test hands it what the feeds would.
+    fn queue() -> LiveQueue {
+        let bridge = bridge::spawn(|_, _| std::future::pending::<()>()).expect("a bridge");
+        LiveQueue {
+            bridge,
+            executor: Executor::new(),
+            liveness: Liveness::new(Defaults, LIMITS, Timestamp::now()),
+            to_binance: false,
+            switching: None,
+            sim: MarketExecutor::new(LATENCY_NS, LATENCY_NS, LATENCY_NS, LATENCY_NS),
+            heap: BinaryHeap::new(),
+            seq: 0,
+            held: HashMap::new(),
+            next_tick: 0,
+            stopped: None,
+            observed: Observed::default(),
+            ready: VecDeque::new(),
+            answers: VecDeque::new(),
+            timers: Pending::default(),
+            now: 0,
+        }
+    }
+
+    /// A 1-second BTCUSDT candle that closed `ago`.
+    fn candle(ago: SignedDuration) -> Incoming {
+        let open = Timestamp::now() - ago - SignedDuration::from_secs(1);
+        let price = Price::from_str_unchecked("90000");
+        let ohlcv = Ohlcv::new(open, price, price, price, price, Volume::from_units(1));
+        let instrument = instruments::btc_usdt().instrument;
+        Incoming::Market(FeedEvent::Kline(Kline {
+            candle: Tagged::new(instrument, ohlcv),
+            close_time: open + SignedDuration::from_millis(999),
+            event_time: Timestamp::now(),
+            closed: true,
+        }))
+    }
+
+    fn show(kind: &Kind<Tagged<Ohlcv>>) -> String {
+        match kind {
+            Kind::MarketData(_) => "candle".to_string(),
+            Kind::Exec(ExecEvent::Fill(fill)) => format!("fill {}", fill.quantity().qty()),
+            Kind::Held(_, position) => format!("held {position}"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_halt_that_ends_while_trading_switches_nothing() {
+        let mut queue = queue();
+        queue.on_incoming(candle(SignedDuration::ZERO));
+        assert!(queue.to_binance);
+        queue.ready.clear();
+        queue.tick(wall() + 31_000_000_000);
+        assert!(queue.observed.halted());
+        queue.on_incoming(Incoming::Market(FeedEvent::Ping));
+        assert!(!queue.observed.halted(), "the ping ends the halt");
+        assert!(queue.to_binance);
+        let after: Vec<_> = queue.ready.iter().map(|(_, kind)| show(kind)).collect();
+        assert!(after.is_empty(), "no second Held: {after:?}");
+    }
+
+    /// Orders went to Binance, then the candles fell behind; a fill of an order sent before is
+    /// waiting to go out as the candles are current again. `held` counts it already: `Held`
+    /// goes after it, or the portfolio counts it twice.
+    #[test]
+    fn a_fill_from_binance_waiting_holds_the_switch_until_it_is_out() {
+        let mut queue = queue();
+        queue.on_incoming(candle(SignedDuration::from_mins(1)));
+        let instrument = instruments::btc_usdt().instrument;
+        let qty = Quantity::from_str_unchecked("0.0002").non_zero().unwrap();
+        let order = OrderBuilder::new(instrument, Side::Buy, qty)
+            .verify()
+            .unwrap()
+            .build();
+        let price = Price::from_str_unchecked("90000");
+        let fill = Fill::new(
+            order.order_id(),
+            Timestamp::now(),
+            instrument,
+            Side::Buy,
+            qty,
+            price,
+        );
+        let mut out = Out::default();
+        out.events.push_back((0, ExecEvent::Fill(fill)));
+        queue.take(out);
+        queue.on_incoming(candle(SignedDuration::ZERO));
+        assert_eq!(queue.liveness.action(), &Action::Trade);
+        let events: Vec<_> = (0..4)
+            .map(|_| show(queue.next_event().expect("an event").kind()))
+            .collect();
+        assert_eq!(events, ["candle", "fill 0.0002", "held 0.0002", "candle"]);
+        assert!(queue.to_binance);
+    }
+}

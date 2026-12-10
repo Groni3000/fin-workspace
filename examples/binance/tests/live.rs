@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use binance_example::feed::{self, Watchdog};
+use binance_example::feed::Watchdog;
 use binance_example::instruments;
 use binance_example::live::{LiveQueue, Market, Venue};
 use binance_example::orders::BoxError;

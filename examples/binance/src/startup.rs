@@ -30,7 +30,7 @@ use crate::notify::{self, Flush, Telegram};
 use crate::orders::{BoxError, trading_client};
 use crate::profile::Profile;
 use crate::rms::{self, BinanceRms, Observed};
-use crate::{feed, user_feed};
+use crate::user_feed;
 
 pub const PROFILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/profiles.toml");
 pub const LOGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/logs");
