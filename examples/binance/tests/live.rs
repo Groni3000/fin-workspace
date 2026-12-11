@@ -842,7 +842,7 @@ fn silent_after_a_second(give_up_after: Duration) -> Liveness<Defaults> {
 }
 
 /// A second without a candle halts: the RMS refuses orders. The next candle ends the halt, and
-/// Binance's holdings come again before it. Silence is checked once a second, so the halt
+/// orders still go to Binance: no second `Held`. Silence is checked once a second, so the halt
 /// comes 1–2 s into it: the candle comes at 2.5 s.
 #[test]
 fn silence_halts_and_the_next_candle_ends_the_halt() {
@@ -862,7 +862,6 @@ fn silence_halts_and_the_next_candle_ends_the_halt() {
                 std::thread::sleep(Duration::from_millis(2500));
                 binance.market.send(Command::Send(trade_at(1)));
             });
-            assert_eq!(next_kind(&mut queue).1, "Binance holds 0");
             assert_eq!(next_kind(&mut queue).1, "candle");
         });
     });
