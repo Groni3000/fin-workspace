@@ -13,10 +13,9 @@ use std::str::FromStr;
 use jiff::Timestamp;
 use mdata::Tagged;
 use mdata::ohlcv::Ohlcv;
+use mdata::symbols::MdSymbols;
 use serde::Deserialize;
 use tradeprim::decimal::ParseDecimalError;
-
-use crate::instruments;
 
 /// A candle as the stream reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,11 +106,11 @@ struct RawKline {
     x: bool,
 }
 
-/// Parses one message. The candle's instrument comes from [`instruments::by_symbol`].
-pub fn parse(raw: &str) -> Result<Message, ParseError> {
+/// Parses one message. The candle's instrument is the one `symbols` gives for its symbol.
+pub fn parse(raw: &str, symbols: &impl MdSymbols) -> Result<Message, ParseError> {
     let envelope: Envelope = serde_json::from_str(raw).map_err(ParseError::Json)?;
     if let Some(event) = envelope.data {
-        return kline(event).map(Message::Kline);
+        return kline(event, symbols).map(Message::Kline);
     }
     match envelope.id {
         Some(id) => Ok(Message::Reply {
@@ -122,9 +121,11 @@ pub fn parse(raw: &str) -> Result<Message, ParseError> {
     }
 }
 
-fn kline(event: Event) -> Result<Kline, ParseError> {
+fn kline(event: Event, symbols: &impl MdSymbols) -> Result<Kline, ParseError> {
     let k = event.k;
-    let listed = instruments::by_symbol(&k.s).ok_or(ParseError::UnknownSymbol(k.s))?;
+    let instrument = symbols
+        .instrument(&k.s)
+        .ok_or(ParseError::UnknownSymbol(k.s))?;
     let ohlcv = Ohlcv::new(
         time("t", k.t)?,
         decimal("o", &k.o)?,
@@ -134,7 +135,7 @@ fn kline(event: Event) -> Result<Kline, ParseError> {
         decimal("v", &k.v)?,
     );
     Ok(Kline {
-        candle: Tagged::new(listed.instrument, ohlcv),
+        candle: Tagged::new(instrument, ohlcv),
         close_time: time("T", k.close_time)?,
         event_time: time("E", event.event_time)?,
         closed: k.x,
@@ -158,6 +159,7 @@ fn time(field: &'static str, millis: i64) -> Result<Timestamp, ParseError> {
 
 #[cfg(test)]
 mod tests {
+    use crate::instruments;
     use mdata::{Candle, HasInstrument, HasTimestamp, HasVolume};
 
     use tradeprim::price::Price;
@@ -171,7 +173,7 @@ mod tests {
     }
 
     fn kline_of(raw: &str) -> Kline {
-        match parse(raw).expect("parses") {
+        match parse(raw, instruments::symbols()).expect("parses") {
             Message::Kline(k) => k,
             other => panic!("expected a kline, got {other:?}"),
         }
@@ -222,7 +224,7 @@ mod tests {
     #[test]
     fn a_reply() {
         assert_eq!(
-            parse(r#"{"result":null,"id":"67dc850f"}"#).unwrap(),
+            parse(r#"{"result":null,"id":"67dc850f"}"#, instruments::symbols()).unwrap(),
             Message::Reply {
                 id: "67dc850f".to_string(),
                 error: None
@@ -230,7 +232,7 @@ mod tests {
         );
         let refused = r#"{"error":{"code":2,"msg":"Invalid request"},"id":"7"}"#;
         assert_eq!(
-            parse(refused).unwrap(),
+            parse(refused, instruments::symbols()).unwrap(),
             Message::Reply {
                 id: "7".to_string(),
                 error: Some(r#"{"code":2,"msg":"Invalid request"}"#.to_string())
@@ -240,28 +242,38 @@ mod tests {
 
     #[test]
     fn an_unlisted_symbol_is_an_error() {
-        let err = parse(&EMPTY_SECOND.replace(r#""s":"BTCUSDT","i""#, r#""s":"XRPUSDT","i""#))
-            .unwrap_err();
+        let err = parse(
+            &EMPTY_SECOND.replace(r#""s":"BTCUSDT","i""#, r#""s":"XRPUSDT","i""#),
+            instruments::symbols(),
+        )
+        .unwrap_err();
         assert_eq!(err.to_string(), "symbol XRPUSDT is not listed");
     }
 
     #[test]
     fn a_bad_decimal_names_its_field() {
-        let err =
-            parse(&EMPTY_SECOND.replace(r#""h":"60760.01000000""#, r#""h":"6e4""#)).unwrap_err();
+        let err = parse(
+            &EMPTY_SECOND.replace(r#""h":"60760.01000000""#, r#""h":"6e4""#),
+            instruments::symbols(),
+        )
+        .unwrap_err();
         assert!(err.to_string().starts_with(r#"field h: "6e4": "#), "{err}");
     }
 
     #[test]
     fn a_missing_field_is_an_error() {
-        let err = parse(&EMPTY_SECOND.replace(r#""x":true,"#, "")).unwrap_err();
+        let err = parse(
+            &EMPTY_SECOND.replace(r#""x":true,"#, ""),
+            instruments::symbols(),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("missing field `x`"), "{err}");
     }
 
     #[test]
     fn something_else_is_unexpected() {
         assert_eq!(
-            parse(r#"{"stream":"btcusdt@kline_1s"}"#)
+            parse(r#"{"stream":"btcusdt@kline_1s"}"#, instruments::symbols())
                 .unwrap_err()
                 .to_string(),
             "neither a kline nor a reply"

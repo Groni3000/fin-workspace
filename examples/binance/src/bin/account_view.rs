@@ -206,7 +206,7 @@ impl View {
         let fetched = rest.block_on(async {
             Ok::<_, BoxError>((
                 account::balances(client).await?,
-                account::open_orders(client).await?,
+                account::open_orders(client, instruments::symbols()).await?,
             ))
         });
         match fetched {

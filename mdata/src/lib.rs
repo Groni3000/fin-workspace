@@ -5,6 +5,7 @@ pub mod formats;
 pub mod ohlcv;
 pub mod record;
 pub mod stream;
+pub mod symbols;
 pub mod tagged;
 
 pub use ohlcv::Ohlcv;

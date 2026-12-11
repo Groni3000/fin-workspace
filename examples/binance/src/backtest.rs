@@ -40,8 +40,8 @@ pub fn candles(recording: &str) -> Result<Vec<Record>, BoxError> {
         if kind != "message" {
             continue;
         }
-        let Message::Kline(k) =
-            kline::parse(payload).map_err(|e| format!("line {}: {e}", n + 1))?
+        let Message::Kline(k) = kline::parse(payload, crate::instruments::symbols())
+            .map_err(|e| format!("line {}: {e}", n + 1))?
         else {
             continue;
         };

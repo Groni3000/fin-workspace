@@ -7,6 +7,7 @@ pub mod order;
 pub mod portfolio;
 pub mod protocol;
 pub mod rms;
+pub mod symbols;
 
 pub mod prelude {
     pub use crate::OrderId;

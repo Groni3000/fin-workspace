@@ -1,5 +1,6 @@
 //! The kline parser on recorded messages: 16 lines of `record demo btcusdt`.
 
+use binance_example::instruments;
 use binance_example::kline::{Message, parse};
 use mdata::{Candle, HasTimestamp, HasVolume};
 use tradeprim::price::Price;
@@ -17,7 +18,7 @@ fn every_recorded_message_parses() {
         if kind != Some("message") {
             continue;
         }
-        match parse(payload.expect("a payload")).expect("parses") {
+        match parse(payload.expect("a payload"), instruments::symbols()).expect("parses") {
             Message::Kline(k) => klines.push(k),
             Message::Reply { error, .. } => {
                 assert_eq!(error, None);

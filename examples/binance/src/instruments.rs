@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display};
+use std::sync::LazyLock;
 
 use binance_sdk::spot::rest_api::RestApi;
 use http::Method;
 use instrid::prelude::{Asset, Crypto, Instrument, Mic};
 use instrid::spec::{InvalidSpecification, Spec, Specification};
+use instrid::symbols::SymbolTable;
 use serde::Deserialize;
 use tradeprim::currency::Currency;
 use tradeprim::price::Price;
@@ -80,6 +82,21 @@ pub fn btc_eur() -> Listed {
 
 pub fn all() -> [Listed; 4] {
     [btc_usdt(), eth_usdt(), bnb_usdt(), btc_eur()]
+}
+
+/// The listed instruments by their Binance symbols. The market data and the gateway name them
+/// alike, and Binance's prices are in our units, so one table serves both.
+pub fn symbols() -> &'static SymbolTable {
+    static TABLE: LazyLock<SymbolTable> = LazyLock::new(|| {
+        let mut table = SymbolTable::new();
+        for listed in all() {
+            table
+                .insert(listed.instrument, listed.symbol)
+                .expect("each symbol is listed once");
+        }
+        table
+    });
+    &TABLE
 }
 
 /// The listed instrument with this Binance symbol.

@@ -6,6 +6,7 @@ pub mod instruments;
 pub mod mic;
 pub mod settlement_notional;
 pub mod spec;
+pub mod symbols;
 pub mod tenor;
 
 // TODO:

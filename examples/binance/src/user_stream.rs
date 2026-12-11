@@ -16,14 +16,13 @@ use jiff::Timestamp;
 use oms::OrderId;
 use oms::fill::Fill;
 use oms::protocol::{ExecEvent, RejectReason};
+use oms::symbols::VenueSymbols;
 use serde::Deserialize;
 use tradeprim::Side;
 use tradeprim::decimal::ParseDecimalError;
 use tradeprim::position::NonZeroQuantity;
 use tradeprim::price::Price;
 use tradeprim::quantity::Quantity;
-
-use crate::instruments;
 
 #[derive(Debug)]
 pub enum Update {
@@ -189,11 +188,11 @@ struct Report {
     t: i64,
 }
 
-/// Parses one message. Instruments come from [`instruments::by_symbol`].
-pub fn parse(raw: &str) -> Result<Update, ParseError> {
+/// Parses one message. Instruments are the ones `symbols` gives for the reports' symbols.
+pub fn parse(raw: &str, symbols: &impl VenueSymbols) -> Result<Update, ParseError> {
     let envelope: Envelope = serde_json::from_str(raw).map_err(ParseError::Json)?;
     match envelope.event {
-        Some(Event::Execution(report)) => execution(*report),
+        Some(Event::Execution(report)) => execution(*report, symbols),
         Some(Event::Terminated) => Ok(Update::Terminated),
         Some(Event::ServerShutdown) => Ok(Update::ServerShutdown),
         Some(Event::Balances { balances }) => balances
@@ -210,20 +209,22 @@ pub fn parse(raw: &str) -> Result<Update, ParseError> {
     }
 }
 
-fn execution(r: Report) -> Result<Update, ParseError> {
+fn execution(r: Report, symbols: &impl VenueSymbols) -> Result<Update, ParseError> {
     let Ok(order_id) = r.c.parse::<OrderId>() else {
         return Ok(Update::Foreign { client_id: r.c });
     };
-    let listed = instruments::by_symbol(&r.s).ok_or(ParseError::UnknownSymbol(r.s))?;
+    let instrument = symbols
+        .instrument(&r.s)
+        .ok_or(ParseError::UnknownSymbol(r.s))?;
     let event = match r.x.as_str() {
         "NEW" => ExecEvent::Ack(order_id),
         "REJECTED" => ExecEvent::Reject(order_id, RejectReason::Venue(r.r)),
-        "EXPIRED" => ExecEvent::Expired(listed.instrument, order_id),
+        "EXPIRED" => ExecEvent::Expired(instrument, order_id),
         "TRADE" => {
             let fill = Fill::new(
                 order_id,
                 time("T", r.time)?,
-                listed.instrument,
+                instrument,
                 side("S", &r.side)?,
                 non_zero("l", &r.l)?,
                 decimal::<Price>("L", &r.last_price)?,
@@ -288,6 +289,7 @@ pub(crate) fn non_zero(field: &'static str, value: &str) -> Result<NonZeroQuanti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instruments;
 
     /// The recorded fill of a demo buy (`tests/fixtures/demo-user_stream-round_trip.jsonl`).
     const TRADE: &str = r#"{"subscriptionId":0,"event":{"e":"executionReport","E":1795711130230,"s":"BTCUSDT","c":"01a218b9-59f3-763a-8883-00e35b195ca4","S":"BUY","o":"MARKET","f":"GTC","q":"0.00010000","p":"0.00000000","P":"0.00000000","F":"0.00000000","g":-1,"C":"","x":"TRADE","X":"FILLED","r":"NONE","i":86468151613,"l":"0.00010000","z":"0.00010000","L":"60440.01000000","n":"0.00000010","N":"BTC","T":1795711130230,"t":356323120,"I":173852403415,"w":false,"m":false,"M":true,"O":1795711130230,"Z":"6.04400100","Y":"6.04400100","Q":"0.00000000","W":1795711130230,"V":"EXPIRE_MAKER"}}"#;
@@ -308,7 +310,7 @@ mod tests {
         let Update::Fill {
             trade,
             order_filled: true,
-        } = parse(TRADE).expect("parses")
+        } = parse(TRADE, instruments::symbols()).expect("parses")
         else {
             panic!("expected a fill");
         };
@@ -336,7 +338,7 @@ mod tests {
     fn a_rejection_keeps_binances_reason() {
         let raw =
             with_execution("REJECTED").replace(r#""r":"NONE""#, r#""r":"INSUFFICIENT_BALANCES""#);
-        let update = parse(&raw).expect("parses");
+        let update = parse(&raw, instruments::symbols()).expect("parses");
         assert!(
             matches!(&update, Update::Exec { event: ExecEvent::Reject(o, RejectReason::Venue(r)), .. } if *o == id() && r == "INSUFFICIENT_BALANCES"),
             "{update:?}"
@@ -345,7 +347,7 @@ mod tests {
 
     #[test]
     fn an_expiry_names_the_instrument() {
-        let update = parse(&with_execution("EXPIRED")).expect("parses");
+        let update = parse(&with_execution("EXPIRED"), instruments::symbols()).expect("parses");
         assert!(
             matches!(&update, Update::Exec { event: ExecEvent::Expired(i, o), .. } if *i == instruments::btc_usdt().instrument && *o == id()),
             "{update:?}"
@@ -355,7 +357,7 @@ mod tests {
     #[test]
     fn an_order_placed_elsewhere_is_foreign() {
         let raw = TRADE.replace(ID, "web_3f1c0a");
-        let update = parse(&raw).expect("parses");
+        let update = parse(&raw, instruments::symbols()).expect("parses");
         assert!(
             matches!(&update, Update::Foreign { client_id } if client_id == "web_3f1c0a"),
             "{update:?}"
@@ -364,7 +366,8 @@ mod tests {
 
     #[test]
     fn an_unhandled_execution_type_is_an_error() {
-        let error = parse(&with_execution("CANCELED")).expect_err("not handled");
+        let error =
+            parse(&with_execution("CANCELED"), instruments::symbols()).expect_err("not handled");
         assert_eq!(
             error.to_string(),
             "execution type CANCELED of order 01a218b9-59f3-763a-8883-00e35b195ca4 is not handled"
@@ -374,7 +377,7 @@ mod tests {
     #[test]
     fn a_trade_of_nothing_is_invalid() {
         let raw = TRADE.replace(r#""l":"0.00010000""#, r#""l":"0.00000000""#);
-        let error = parse(&raw).expect_err("invalid");
+        let error = parse(&raw, instruments::symbols()).expect_err("invalid");
         assert_eq!(error.to_string(), r#"field l: "0.00000000""#);
     }
 
@@ -382,14 +385,17 @@ mod tests {
     fn the_end_of_the_subscription() {
         // Recorded on demo after an unsubscribe.
         let raw = r#"{"subscriptionId":0,"event":{"e":"eventStreamTerminated","E":1796046456631}}"#;
-        assert!(matches!(parse(raw).expect("parses"), Update::Terminated));
+        assert!(matches!(
+            parse(raw, instruments::symbols()).expect("parses"),
+            Update::Terminated
+        ));
     }
 
     #[test]
     fn a_server_shutdown() {
         let raw = r#"{"event":{"e":"serverShutdown"}}"#;
         assert!(matches!(
-            parse(raw).expect("parses"),
+            parse(raw, instruments::symbols()).expect("parses"),
             Update::ServerShutdown
         ));
     }
@@ -398,7 +404,7 @@ mod tests {
     #[test]
     fn balances_changed() {
         let raw = r#"{"subscriptionId":0,"event":{"e":"outboundAccountPosition","E":1796064541050,"u":1796064541045,"B":[{"a":"BTC","f":"0.05005960","l":"0.00000000"},{"a":"BNB","f":"0.00000000","l":"0.00000000"},{"a":"USDT","f":"1963.22655644","l":"0.00000000"}]}}"#;
-        let Update::Balances(free) = parse(raw).expect("parses") else {
+        let Update::Balances(free) = parse(raw, instruments::symbols()).expect("parses") else {
             panic!("not balances");
         };
         let shown: Vec<String> = free
@@ -411,6 +417,9 @@ mod tests {
     #[test]
     fn replies_are_other() {
         let raw = r#"{"id":"0949832961fa8b5453414cce57c21e33","status":200,"result":{"subscriptionId":0},"rateLimits":[]}"#;
-        assert!(matches!(parse(raw).expect("parses"), Update::Other));
+        assert!(matches!(
+            parse(raw, instruments::symbols()).expect("parses"),
+            Update::Other
+        ));
     }
 }

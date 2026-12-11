@@ -135,7 +135,7 @@ pub async fn print_account(client: &RestApi) -> Result<(), BoxError> {
         println!("  {:<12} {:<12} {}{locked}", b.name, class, b.free);
     }
 
-    let orders = account::open_orders(client).await?;
+    let orders = account::open_orders(client, crate::instruments::symbols()).await?;
     println!("{} open orders:", orders.len());
     for o in &orders {
         let price = o.price.map_or("no price".to_string(), |p| format!("@ {p}"));

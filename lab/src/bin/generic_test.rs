@@ -17,7 +17,7 @@ use lab::{
 };
 use mdata::{
     Candle,
-    formats::frd::{ChainReader, ReadError},
+    formats::frd::{ChainReader, FrdSymbols, ReadError},
 };
 use tradeprim::currency::Currency;
 
@@ -113,7 +113,11 @@ fn init_files_md<'a>(listing: &'a ListedTenors) -> Result<ChainReader<'a>, ReadE
         None,
     );
     let chain = FutChain::new(instrument, listing).expect("Failed to create FutChain");
-    let market_data = ChainReader::new(chain, dir.to_path_buf())?;
+    let market_data = ChainReader::new(
+        chain,
+        dir.to_path_buf(),
+        &FrdSymbols::new(instrument.base().name(), instrument),
+    )?;
 
     Ok(market_data)
 }

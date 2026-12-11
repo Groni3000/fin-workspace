@@ -7,7 +7,7 @@
 #[cfg(feature = "frd-chain")]
 mod chain;
 #[cfg(feature = "frd-chain")]
-pub use chain::{ChainReader, ReadError};
+pub use chain::{ChainReader, FrdSymbols, ReadError};
 
 use std::{fmt::Display, num::ParseIntError, str::FromStr, sync::LazyLock};
 

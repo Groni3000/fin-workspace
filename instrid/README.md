@@ -64,6 +64,11 @@ The one layer built on top is the optional [`spec`](#specifications-from-quote-t
 module: it attaches per-instrument trading arithmetic (tick sizes → point value →
 currency notional) so a raw quote can be turned into settlement-currency money.
 
+`symbols::SymbolTable` maps the names a venue or a data source uses to instruments and back
+(`BTCV6` ↔ BTC October 2026). It is built from the instruments a run uses, since a name alone
+can be ambiguous (`BTCV6` is also October 2016), and refuses two instruments under one name.
+The names are yours to bring: it is a table, not a catalogue.
+
 ## Quick start
 
 ```rust

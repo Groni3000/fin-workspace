@@ -36,7 +36,10 @@ fn logged(
         for &n in lines {
             let raw = recording.lines().nth(n).unwrap();
             let raw = raw.replace(recorded, &id.to_string());
-            executor.on_user(UserEvent::Update(parse(&raw).unwrap()), &mut out);
+            executor.on_user(
+                UserEvent::Update(parse(&raw, instruments::symbols()).unwrap()),
+                &mut out,
+            );
         }
     })
 }

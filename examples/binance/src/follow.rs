@@ -91,7 +91,7 @@ fn on_line<T: From<FeedEvent>>(
     };
     let event = match kind {
         "ping" => FeedEvent::Ping,
-        "message" => match kline::parse(payload) {
+        "message" => match kline::parse(payload, crate::instruments::symbols()) {
             Ok(Message::Kline(k)) => match tracker.see(k.candle.timestamp()) {
                 Seen::Next => FeedEvent::Kline(k),
                 Seen::AfterGap(gap) => {

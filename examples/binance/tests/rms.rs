@@ -189,7 +189,7 @@ fn unknown_bnb_stops_buys() {
 fn the_free_bnb_comes_from_the_stream() {
     let raw = r#"{"subscriptionId":0,"event":{"e":"outboundAccountPosition","E":1796064541050,"u":1796064541045,"B":[{"a":"BTC","f":"0.05005960","l":"0.00000000"},{"a":"BNB","f":"0.00000000","l":"0.00000000"},{"a":"USDT","f":"1963.22655644","l":"0.00000000"}]}}"#;
     let observed = seen(Some("1"));
-    let Update::Balances(free) = parse(raw).unwrap() else {
+    let Update::Balances(free) = parse(raw, instruments::symbols()).unwrap() else {
         panic!("not balances");
     };
     observed.on_balances(&free);
@@ -244,7 +244,7 @@ fn bnb_from_a_demo_recording_stops_and_restarts_buys() {
     let rms = live(observed.clone(), Some("0.01"));
     let (mut fees, mut buys) = (Vec::new(), Vec::new());
     for line in include_str!("fixtures/demo-bnb-user_stream.jsonl").lines() {
-        match parse(line).unwrap() {
+        match parse(line, instruments::symbols()).unwrap() {
             Update::Fill { trade, .. } => fees.push(trade.fee.asset),
             Update::Balances(free) => {
                 observed.on_balances(&free);

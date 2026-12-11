@@ -51,7 +51,7 @@ fn line(recording: &str, n: usize, recorded: &str, id: OrderId) -> UserEvent {
         .nth(n)
         .unwrap()
         .replace(recorded, &id.to_string());
-    UserEvent::Update(parse(&raw).expect("parses"))
+    UserEvent::Update(parse(&raw, instruments::symbols()).expect("parses"))
 }
 
 /// What the recorded buy looks like over REST, for order `id`.

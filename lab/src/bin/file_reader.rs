@@ -3,7 +3,7 @@ use instrid::asset::Asset;
 use instrid::mic::MicIso;
 use instrid::prelude::FuturesContract;
 use instrid::tenor::Tenor;
-use mdata::formats::frd::{ChainReader, ReadError};
+use mdata::formats::frd::{ChainReader, FrdSymbols, ReadError};
 use mdata::{Candle, MarketData};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -22,7 +22,11 @@ fn main() -> Result<(), ReadError> {
     );
     let listing = ListedTenors::monthly();
     let chain = FutChain::new(instrument, &listing).expect("Failed to create FutChain");
-    let mut market_data = ChainReader::new(chain, dir.to_path_buf())?;
+    let mut market_data = ChainReader::new(
+        chain,
+        dir.to_path_buf(),
+        &FrdSymbols::new(instrument.base().name(), instrument),
+    )?;
 
     let start = Instant::now();
     let (total_lines, last_record) = process_contracts(&mut market_data)?;

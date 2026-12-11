@@ -54,7 +54,10 @@ fn stream(executor: &mut Executor, out: &mut Out, recorded: &str, id: OrderId, l
     for &n in lines {
         let raw = RECORDING.lines().nth(n).unwrap();
         let raw = raw.replace(recorded, &id.to_string());
-        executor.on_user(UserEvent::Update(parse(&raw).unwrap()), out);
+        executor.on_user(
+            UserEvent::Update(parse(&raw, instruments::symbols()).unwrap()),
+            out,
+        );
     }
 }
 

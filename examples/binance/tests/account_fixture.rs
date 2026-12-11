@@ -15,10 +15,12 @@ use tradeprim::currency::Currency;
 fn streamed(recording: &str) -> Vec<Trade> {
     recording
         .lines()
-        .filter_map(|line| match parse(line).expect("parses") {
-            Update::Fill { trade, .. } => Some(trade),
-            _ => None,
-        })
+        .filter_map(
+            |line| match parse(line, instruments::symbols()).expect("parses") {
+                Update::Fill { trade, .. } => Some(trade),
+                _ => None,
+            },
+        )
         .collect()
 }
 

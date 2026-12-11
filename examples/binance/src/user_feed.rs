@@ -263,14 +263,16 @@ async fn watch<T: From<UserEvent>>(
             },
         };
         let out = match event {
-            WebsocketEvent::Message(raw) => match user_stream::parse(&raw) {
-                // The answers to our own requests.
-                Ok(Update::Other) => continue,
-                Ok(Update::Terminated) => return Some(Reason::Terminated),
-                Ok(Update::ServerShutdown) => return Some(Reason::ServerShutdown),
-                Ok(update) => UserEvent::Update(update),
-                Err(error) => UserEvent::Invalid { raw, error },
-            },
+            WebsocketEvent::Message(raw) => {
+                match user_stream::parse(&raw, crate::instruments::symbols()) {
+                    // The answers to our own requests.
+                    Ok(Update::Other) => continue,
+                    Ok(Update::Terminated) => return Some(Reason::Terminated),
+                    Ok(Update::ServerShutdown) => return Some(Reason::ServerShutdown),
+                    Ok(update) => UserEvent::Update(update),
+                    Err(error) => UserEvent::Invalid { raw, error },
+                }
+            }
             WebsocketEvent::Error(e) => return Some(Reason::Dropped(e)),
             WebsocketEvent::Close(code, why) => {
                 return Some(Reason::Dropped(format!("closed with {code} {why}")));

@@ -206,7 +206,8 @@ async fn watch<T: From<FeedEvent>>(
             () = sleep_until(deadline) => return Some(Reason::Silence),
         };
         let out = match event {
-            WebsocketEvent::Message(raw) => match kline::parse(&raw) {
+            WebsocketEvent::Message(raw) => match kline::parse(&raw, crate::instruments::symbols())
+            {
                 Ok(Message::Kline(k)) => {
                     *last_candle = Instant::now();
                     deadline = *last_candle + silence;

@@ -1,5 +1,6 @@
 //! The user stream parser on recorded messages.
 
+use binance_example::instruments;
 use binance_example::user_stream::{Trade, Update, parse};
 use oms::protocol::ExecEvent;
 
@@ -12,28 +13,30 @@ const PARTIAL_FILL: &str = include_str!("fixtures/testnet-user_stream-partial_fi
 fn summary(recording: &str) -> Vec<String> {
     recording
         .lines()
-        .map(|line| match parse(line).expect("parses") {
-            Update::Exec {
-                event: ExecEvent::Ack(id),
-                at,
-            } => format!("ack {id:?} at {at}"),
-            Update::Fill {
-                trade: Trade { id, fill, fee },
-                order_filled,
-            } => format!(
-                "fill #{id} {:?} {:?} {} @ {} at {}, fee {} {}{}",
-                fill.order_id(),
-                fill.side(),
-                fill.quantity().qty(),
-                fill.price(),
-                fill.timestamp(),
-                fee.amount,
-                fee.asset,
-                if order_filled { ", order filled" } else { "" }
-            ),
-            Update::Balances(_) => "balances".to_string(),
-            other => panic!("unexpected {other:?}"),
-        })
+        .map(
+            |line| match parse(line, instruments::symbols()).expect("parses") {
+                Update::Exec {
+                    event: ExecEvent::Ack(id),
+                    at,
+                } => format!("ack {id:?} at {at}"),
+                Update::Fill {
+                    trade: Trade { id, fill, fee },
+                    order_filled,
+                } => format!(
+                    "fill #{id} {:?} {:?} {} @ {} at {}, fee {} {}{}",
+                    fill.order_id(),
+                    fill.side(),
+                    fill.quantity().qty(),
+                    fill.price(),
+                    fill.timestamp(),
+                    fee.amount,
+                    fee.asset,
+                    if order_filled { ", order filled" } else { "" }
+                ),
+                Update::Balances(_) => "balances".to_string(),
+                other => panic!("unexpected {other:?}"),
+            },
+        )
         .collect()
 }
 

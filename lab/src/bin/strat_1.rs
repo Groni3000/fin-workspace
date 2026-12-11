@@ -23,7 +23,7 @@ use lab::{
     },
     strats_impl::strat_1::{config::Config, strategy::Strategy},
 };
-use mdata::formats::frd::{ChainReader, ReadError};
+use mdata::formats::frd::{ChainReader, FrdSymbols, ReadError};
 use oms::{
     manager::Oms,
     portfolio::Portfolio,
@@ -298,7 +298,11 @@ fn init_files_md<'a>(
 ) -> Result<ChainReader<'a>, ReadError> {
     let dir = Path::new("lab/data/files/futures/frd");
     let chain = FutChain::new(instrument, listing).expect("Failed to create FutChain");
-    let market_data = ChainReader::new(chain, dir.to_path_buf())?;
+    let market_data = ChainReader::new(
+        chain,
+        dir.to_path_buf(),
+        &FrdSymbols::new(instrument.base().name(), instrument),
+    )?;
 
     Ok(market_data)
 }

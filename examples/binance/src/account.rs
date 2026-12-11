@@ -15,6 +15,7 @@ use instrid::instruments::Instrument;
 use instrid::prelude::TradedInstrument;
 use oms::OrderId;
 use oms::fill::Fill;
+use oms::symbols::VenueSymbols;
 use tradeprim::Side;
 use tradeprim::price::Price;
 use tradeprim::quantity::Quantity;
@@ -83,12 +84,15 @@ pub fn balance(raw: &GetAccountResponseBalancesInner) -> Result<Balance, ParseEr
     })
 }
 
-pub fn open_order(raw: &GetOpenOrdersResponseInner) -> Result<OpenOrder, ParseError> {
+pub fn open_order(
+    raw: &GetOpenOrdersResponseInner,
+    symbols: &impl VenueSymbols,
+) -> Result<OpenOrder, ParseError> {
     let symbol = field("symbol", &raw.symbol)?.clone();
     let client_id = field("clientOrderId", &raw.client_order_id)?;
     let price: Price = decimal("price", field("price", &raw.price)?)?;
     Ok(OpenOrder {
-        instrument: instruments::by_symbol(&symbol).map(|l| l.instrument),
+        instrument: symbols.instrument(&symbol),
         owner: match client_id.parse() {
             Ok(id) => Owner::Us(id),
             Err(_) => Owner::Foreign(client_id.clone()),
@@ -159,10 +163,16 @@ pub async fn balances(client: &RestApi) -> Result<Vec<Balance>, BoxError> {
     Ok(balances)
 }
 
-pub async fn open_orders(client: &RestApi) -> Result<Vec<OpenOrder>, BoxError> {
+pub async fn open_orders(
+    client: &RestApi,
+    symbols: &impl VenueSymbols,
+) -> Result<Vec<OpenOrder>, BoxError> {
     let params = GetOpenOrdersParams::builder().build()?;
     let orders = client.get_open_orders(params).await?.data().await?;
-    Ok(orders.iter().map(open_order).collect::<Result<_, _>>()?)
+    Ok(orders
+        .iter()
+        .map(|raw| open_order(raw, symbols))
+        .collect::<Result<_, _>>()?)
 }
 
 /// Our order `id` on `listed`, or `None` if Binance doesn't know it.
