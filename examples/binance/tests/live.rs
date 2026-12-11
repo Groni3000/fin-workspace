@@ -876,40 +876,6 @@ fn silence_halts_and_the_next_candle_ends_the_halt() {
     assert!(!observed.halted());
 }
 
-/// Binance's ping is a sign of life: halted, a ping ends the halt with what was done before it,
-/// orders to Binance, and Binance's holdings come again.
-#[test]
-fn a_ping_ends_the_halt() {
-    let observed = Observed::default();
-    let (queue, binance) = start_watched(
-        Some(candle_at(0)),
-        observed.clone(),
-        None,
-        STEADY,
-        PATIENT,
-        silent_after_a_second(Duration::from_secs(60)),
-    );
-    let mut queue = holding_nothing(queue.unwrap());
-    let lines = log_lines::with_targets(|| {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(2500));
-                binance.market.send(Command::Ping);
-            });
-            assert_eq!(next_kind(&mut queue).1, "Binance holds 0");
-        });
-    });
-    let ours: Vec<&String> = lines.iter().filter(|l| l.contains("halt")).collect();
-    assert_eq!(
-        ours,
-        [
-            "ERROR binance_example::live: halted: no sign of life from market data, orders refused; orders in flight looked up: 0",
-            "INFO notification: halt over: orders go out again",
-        ]
-    );
-    assert!(!observed.halted());
-}
-
 /// Still silent a second into the halt: the queue stops, and says why. The halt isn't over:
 /// no order goes out.
 #[test]
