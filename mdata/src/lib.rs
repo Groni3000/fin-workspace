@@ -11,5 +11,5 @@ pub mod tagged;
 
 pub use ohlcv::Ohlcv;
 pub use record::{Candle, HasInstrument, HasLastPrice, HasSymbol, HasTimestamp, HasVolume};
-pub use stream::MarketData;
+pub use stream::{Counts, Kept, MarketData};
 pub use tagged::Tagged;
