@@ -18,7 +18,7 @@ resolver = "2"
 
 # One version for every library crate: they are released together, changed or not.
 [workspace.package]
-version = "0.3.0-rc.1"
+version = "0.3.0-rc.3"
 
 # lab/how_to_profile.md.
 [profile.profiling]
