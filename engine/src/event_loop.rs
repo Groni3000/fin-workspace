@@ -55,7 +55,7 @@ where
             Kind::Exec(exec) => oms.on_exec(exec, &mut pf),
             Kind::FeedError(err) => tracing::warn!(error = %err, "feed error"),
             Kind::Timer(Timer::Backoff(instrument)) => oms.on_backoff_over(instrument),
-            Kind::Held(instrument, position) => pf.set_position(*instrument, *position),
+            Kind::Held(instrument, held) => pf.set_position(*instrument, held.position()),
             Kind::MarketData(_) | Kind::Timer(Timer::Strategy(_)) => {}
         }
         // The OMS's own timers are none of the strategy's business.

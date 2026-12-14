@@ -161,7 +161,8 @@ fn what_a_crash_leaves_comes_back() {
     assert_eq!(unsettled[0].sent_at.to_string(), "2026-11-30T23:37:13Z");
 }
 
-/// The second buy as a lookup finds it: demo's buy whose placing timed out, a trade of its own.
+/// The second buy as a lookup finds it: demo's buy whose placing timed out, a trade of its own,
+/// at 59578.01. The first was at 59719.71: the position is held at their average.
 #[test]
 fn a_second_buy_adds_to_the_position() {
     let temp = Temp::new("adds");
@@ -181,7 +182,9 @@ fn a_second_buy_adds_to_the_position() {
         on_record(&path),
         format!(
             "{{\n  \"held\": {{\n    {}\n  }},\n  \"sent\": []\n}}",
-            held_after(first).replace("0.0001", "0.0002")
+            held_after(first)
+                .replace("0.0001", "0.0002")
+                .replace("59719.71", "59648.86")
         )
     );
 }

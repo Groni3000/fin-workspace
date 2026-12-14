@@ -1,8 +1,10 @@
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 use instrid::instruments::Instrument;
-use oms::protocol::{ExecEvent, RequestSink, Timer};
-use tradeprim::position::Position;
+use oms::{
+    holding::Holding,
+    protocol::{ExecEvent, RequestSink, Timer},
+};
 
 #[derive(Debug)]
 pub struct Event<R> {
@@ -106,10 +108,10 @@ pub enum Kind<R> {
     FeedError(Box<dyn std::error::Error + Send>),
     /// A timer that came due. Its owner decides whether it still matters.
     Timer(Timer),
-    /// What the venue says we hold of an instrument; the portfolio takes it as is. A queue
-    /// sends it as it switches from the simulator to the venue, so what the simulator filled
-    /// is not taken for what we hold.
-    Held(Instrument, Position),
+    /// What the venue says we hold of an instrument, and at what price it was entered; the
+    /// portfolio takes the position as is. A queue sends it as it switches from the simulator
+    /// to the venue, so what the simulator filled is not taken for what we hold.
+    Held(Instrument, Holding),
     // Operator(Command),
 }
 

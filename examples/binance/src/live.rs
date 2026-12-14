@@ -28,8 +28,9 @@ use instrid::instruments::Instrument;
 use jiff::{SignedDuration, Timestamp};
 use mdata::ohlcv::Ohlcv;
 use mdata::{HasInstrument, HasLastPrice, HasTimestamp, HasVolume, Tagged};
+use oms::fill::Fill;
+use oms::holding::Holding;
 use oms::protocol::{ExecEvent, Request, RequestSink};
-use tradeprim::position::Position;
 use tradeprim::volume::Volume;
 
 use crate::backtest::LATENCY_NS;
@@ -156,7 +157,7 @@ pub struct LiveQueue<P = engine::liveness::Defaults> {
     heap: BinaryHeap<Reverse<Scheduled<Tagged<Ohlcv>>>>,
     seq: u64,
     /// What Binance holds, as far as our fills there say.
-    held: HashMap<Instrument, Position>,
+    held: HashMap<Instrument, Holding>,
     /// When `liveness` is next told the time, ns.
     next_tick: i64,
     /// Why it stopped.
@@ -218,7 +219,7 @@ impl<P: OnFeed> LiveQueue<P> {
         })?;
         let mut held = HashMap::new();
         for fill in journal.iter().flat_map(Journal::held) {
-            *held.entry(fill.instrument()).or_default() += fill.as_position();
+            hold(&mut held, &fill);
         }
         let mut queue = Self {
             bridge,
@@ -329,7 +330,7 @@ impl<P: OnFeed> LiveQueue<P> {
     fn take(&mut self, out: Out) {
         for (ts, event) in out.events {
             if let ExecEvent::Fill(fill) = &event {
-                *self.held.entry(fill.instrument()).or_default() += fill.as_position();
+                hold(&mut self.held, fill);
             }
             self.ready.push_back((ts, Kind::Exec(event)));
         }
@@ -407,9 +408,9 @@ impl<P: OnFeed> LiveQueue<P> {
         self.to_binance = true;
         let mut held: Vec<_> = self.held.iter().map(|(i, p)| (*i, *p)).collect();
         held.sort_by_key(|(i, _)| i.to_string());
-        for (instrument, position) in held.into_iter().rev() {
+        for (instrument, holding) in held.into_iter().rev() {
             self.ready
-                .push_front((self.now, Kind::Held(instrument, position)));
+                .push_front((self.now, Kind::Held(instrument, holding)));
         }
         tracing::info!(target: NOTIFY_TARGET, "current: orders go to Binance");
     }
@@ -554,6 +555,12 @@ impl<E: Display> Display for Invalid<E> {
 
 impl<E: fmt::Debug + Display> std::error::Error for Invalid<E> {}
 
+/// `held` after `fill`.
+fn hold(held: &mut HashMap<Instrument, Holding>, fill: &Fill) {
+    let holding = held.entry(fill.instrument()).or_default();
+    *holding = holding.after(fill).expect("a position within u64 steps");
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BinaryHeap, VecDeque};
@@ -632,7 +639,7 @@ mod tests {
         match kind {
             Kind::MarketData(_) => "candle".to_string(),
             Kind::Exec(ExecEvent::Fill(fill)) => format!("fill {}", fill.quantity().qty()),
-            Kind::Held(_, position) => format!("held {position}"),
+            Kind::Held(_, held) => format!("held {held}"),
             other => format!("{other:?}"),
         }
     }
@@ -682,7 +689,10 @@ mod tests {
         let events: Vec<_> = (0..4)
             .map(|_| show(queue.next_event().expect("an event").kind()))
             .collect();
-        assert_eq!(events, ["candle", "fill 0.0002", "held 0.0002", "candle"]);
+        assert_eq!(
+            events,
+            ["candle", "fill 0.0002", "held 0.0002 at 90000", "candle"]
+        );
         assert!(queue.to_binance);
     }
 }

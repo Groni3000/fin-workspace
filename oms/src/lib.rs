@@ -2,6 +2,7 @@ use uuid::Uuid;
 
 pub mod desired;
 pub mod fill;
+pub mod holding;
 pub mod manager;
 pub mod order;
 pub mod portfolio;

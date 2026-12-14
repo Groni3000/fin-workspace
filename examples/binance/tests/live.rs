@@ -25,11 +25,12 @@ use common::{
 use engine::event::{EventSource, Kind};
 use engine::liveness::{Defaults, Limits, Liveness};
 use mdata::{HasTimestamp, HasVolume};
+use oms::holding::Holding;
 use oms::order::OrderBuilder;
 use oms::protocol::{ExecEvent, RejectReason, Request, RequestSink, Timer};
 use tokio::runtime::Runtime;
 use tradeprim::Side;
-use tradeprim::position::{NonZeroQuantity, Position};
+use tradeprim::position::NonZeroQuantity;
 
 /// Replaces a connection silent for a second.
 const WATCHDOG: Watchdog = Watchdog {
@@ -154,7 +155,7 @@ fn start(
 fn holding_nothing(mut queue: LiveQueue) -> LiveQueue {
     let held = queue.next_event().unwrap();
     assert!(
-        matches!(held.kind(), Kind::Held(_, Position::Flat)),
+        matches!(held.kind(), Kind::Held(_, held) if *held == Holding::FLAT),
         "{held:?}"
     );
     queue
@@ -683,7 +684,7 @@ fn next_kind(queue: &mut LiveQueue) -> (i64, String) {
         Kind::MarketData(_) => "candle".to_string(),
         Kind::Exec(ExecEvent::Ack(_)) => "ack".to_string(),
         Kind::Exec(ExecEvent::Fill(fill)) => format!("fill @ {}", fill.price()),
-        Kind::Held(_, position) => format!("Binance holds {position}"),
+        Kind::Held(_, held) => format!("Binance holds {held}"),
         other => format!("{other:?}"),
     };
     (event.ts(), kind)
@@ -803,7 +804,7 @@ fn binance_holds_what_our_fills_there_add_up_to() {
     }
     assert_eq!(next_kind(&mut queue).1, "candle");
     binance.market.send(Command::Send(current_trade()));
-    assert_eq!(next_kind(&mut queue).1, "Binance holds 0.0001");
+    assert_eq!(next_kind(&mut queue).1, "Binance holds 0.0001 at 58430.87");
 }
 
 /// Simulated, a timer counts from the last event's time, not the wall clock: it comes due at

@@ -21,6 +21,7 @@ use binance_sdk::spot::rest_api::RestApi;
 use jiff::Timestamp;
 use oms::OrderId;
 use oms::fill::Fill;
+use oms::holding::Holding;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tradeprim::Side;
 use tradeprim::position::Position;
@@ -66,6 +67,7 @@ struct Held {
     /// The fill that opened it: the portfolio gets it back as one fill of the whole position.
     #[serde(with = "text")]
     order: OrderId,
+    /// The average price of the fills that built it.
     price: Price,
     #[serde(with = "text")]
     at: Timestamp,
@@ -140,8 +142,8 @@ impl Journal {
             .collect()
     }
 
-    /// What we hold, for the portfolio: per instrument, one fill of the whole position, at the
-    /// price and time of the fill that opened it.
+    /// What we hold, for the portfolio: per instrument, one fill of the whole position, at its
+    /// average price, with the order and time of the fill that opened it.
     pub fn held(&self) -> Vec<Fill> {
         self.record
             .held
@@ -208,20 +210,23 @@ impl Journal {
             .record
             .held
             .get(&symbol)
-            .map_or(Position::Flat, |h| h.position);
-        let after = (before + fill.as_position()).expect("a position within u64 steps");
-        match (before, after) {
-            (_, Position::Flat) => {
-                self.record.held.remove(&symbol);
-            }
+            .map_or(Holding::FLAT, |h| Holding::new(h.position, h.price));
+        let after = before.after(fill).expect("a position within u64 steps");
+        let Some(price) = after.entry() else {
+            self.record.held.remove(&symbol);
+            return self.write();
+        };
+        match (before.position(), after.position()) {
             (Position::Long(_), Position::Long(_)) | (Position::Short(_), Position::Short(_)) => {
-                self.record.held.get_mut(&symbol).expect("held").position = after;
+                let held = self.record.held.get_mut(&symbol).expect("held");
+                held.position = after.position();
+                held.price = price;
             }
             _ => {
                 let held = Held {
-                    position: after,
+                    position: after.position(),
                     order: id,
-                    price: fill.price(),
+                    price,
                     at: fill.timestamp(),
                 };
                 self.record.held.insert(symbol, held);

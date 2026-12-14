@@ -15,6 +15,7 @@ use jiff::Timestamp;
 use oms::{
     desired::Desired,
     fill::Fill,
+    holding::Holding,
     manager::Oms,
     portfolio::Portfolio,
     protocol::{Request, RequestSink, Timer},
@@ -89,7 +90,13 @@ fn what_the_venue_says_we_hold_replaces_what_the_simulator_filled() {
     let mut queue = Scripted {
         events: VecDeque::from([
             Event::new(1, Kind::Timer(Timer::Strategy(0))),
-            Event::new(2, Kind::Held(spy(), position(2))),
+            Event::new(
+                2,
+                Kind::Held(
+                    spy(),
+                    Holding::new(position(2), Price::from_str_unchecked("100")),
+                ),
+            ),
         ]),
         sent: Vec::new(),
     };
