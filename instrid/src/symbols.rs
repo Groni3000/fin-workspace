@@ -71,6 +71,11 @@ impl SymbolTable {
     pub fn instrument(&self, name: &str) -> Option<Instrument> {
         self.instruments.get(name).copied()
     }
+
+    /// Every instrument the table names, in no particular order.
+    pub fn instruments(&self) -> impl Iterator<Item = Instrument> + '_ {
+        self.names.keys().copied()
+    }
 }
 
 #[cfg(test)]
@@ -97,9 +102,13 @@ mod tests {
     fn a_name_maps_both_ways() {
         let mut table = SymbolTable::new();
         table.insert(btc(2026), "BTCV6").unwrap();
+        table.insert(btc(2027), "BTCV7").unwrap();
         assert_eq!(table.name(&btc(2026)), Some("BTCV6"));
         assert_eq!(table.instrument("BTCV6"), Some(btc(2026)));
-        assert_eq!(table.name(&btc(2027)), None);
+        let mut all: Vec<_> = table.instruments().map(|i| i.to_string()).collect();
+        all.sort();
+        assert_eq!(all, [btc(2026).to_string(), btc(2027).to_string()]);
+        assert_eq!(table.name(&btc(2028)), None);
         assert_eq!(table.instrument("BTCX6"), None);
     }
 
@@ -111,6 +120,7 @@ mod tests {
         table.insert(btc(2026), "BTCV26").unwrap();
         assert_eq!(table.name(&btc(2026)), Some("BTCV6"));
         assert_eq!(table.instrument("BTCV26"), Some(btc(2026)));
+        assert_eq!(table.instruments().collect::<Vec<_>>(), [btc(2026)]);
     }
 
     #[test]
