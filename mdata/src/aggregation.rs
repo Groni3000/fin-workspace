@@ -121,6 +121,8 @@ pub enum SessionType {
     Overnight,
 }
 
+// TODO: take a `crate::session::Session` instead of its own open, close and time zone, so
+// breaks and trading days count here as they do everywhere else.
 /// One bar per trading session. Emitted bars are stamped at the session open, so their local
 /// date is the session's own calendar day even when the session opens the evening before.
 #[derive(Debug)]
