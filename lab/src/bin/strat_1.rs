@@ -121,10 +121,10 @@ fn main() {
 /// never filled, not what the strategy wanted.
 fn log_done(oms: &Oms, pf: &Portfolio) {
     let positions = pf
-        .positions()
+        .holdings()
         .iter()
-        .filter(|(_i, p)| *p != &Position::Flat)
-        .map(|(i, p)| format!("{i}: {p}"))
+        .filter(|(_i, h)| h.position() != Position::Flat)
+        .map(|(i, h)| format!("{i}: {h}"))
         .collect::<Vec<_>>()
         .join(", ");
     let unacked = oms.unacked().values().map(|o| {

@@ -122,7 +122,7 @@ fn main() {
         .map(|(ts, what)| (ts, what.to_string()))
         .collect();
     assert_eq!(strategy.seen, expected);
-    assert_eq!(pf.position(&spy), &Position::Flat);
+    assert_eq!(pf.position(&spy), Position::Flat);
     assert_eq!(pf.fills().len(), 5);
 
     // One order per change of the wanted position, and only the difference.

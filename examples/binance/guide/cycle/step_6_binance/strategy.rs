@@ -56,7 +56,7 @@ impl<R> Traded<R> for Cycle {
         let mut desired = Desired::new();
         desired.set_desired_position(want);
         self.desired.insert(self.config.instrument, desired);
-        self.state.done = all_over && *pf.position(&self.config.instrument) == Position::Flat;
+        self.state.done = all_over && pf.position(&self.config.instrument) == Position::Flat;
     }
 
     fn desired(&self) -> &HashMap<Instrument, Desired> {

@@ -91,5 +91,5 @@ fn the_exit_goes_out_on_the_timer_between_two_candles() {
             "04:00.200  fill Sell 1 @ 103, held 0",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(0));
+    assert_eq!(pf.position(&spy()), position(0));
 }

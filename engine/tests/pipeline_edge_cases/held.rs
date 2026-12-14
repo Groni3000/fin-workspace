@@ -62,7 +62,7 @@ impl Traded<Record> for WantsOne {
             _ => "timer",
         };
         self.seen
-            .push(format!("{what}: holds {}", pf.position(&spy())));
+            .push(format!("{what}: holds {}", pf.holding(&spy())));
     }
 
     fn desired(&self) -> &HashMap<Instrument, Desired> {
@@ -94,7 +94,7 @@ fn what_the_venue_says_we_hold_replaces_what_the_simulator_filled() {
                 2,
                 Kind::Held(
                     spy(),
-                    Holding::new(position(2), Price::from_str_unchecked("100")),
+                    Holding::new(position(2), Price::from_str_unchecked("98.5")),
                 ),
             ),
         ]),
@@ -110,8 +110,11 @@ fn what_the_venue_says_we_hold_replaces_what_the_simulator_filled() {
         &SimClock::new(),
     );
 
-    assert_eq!(strategy.seen, ["timer: holds 1", "held: holds 2"]);
+    assert_eq!(
+        strategy.seen,
+        ["timer: holds 1 at 100", "held: holds 2 at 98.5"]
+    );
     assert_eq!(queue.sent, ["send Sell 1"]);
-    assert_eq!(pf.position(&spy()), &position(2));
+    assert_eq!(pf.holding(&spy()).to_string(), "2 at 98.5");
     assert_eq!(pf.fills().len(), 1);
 }

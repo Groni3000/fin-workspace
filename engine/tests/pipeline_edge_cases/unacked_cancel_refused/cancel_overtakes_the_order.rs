@@ -40,7 +40,7 @@ fn a_refused_cancel_is_retried_until_the_venue_has_the_order() {
             "03:00.000  candle 100/100/100/100, held 0, wait",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(0));
+    assert_eq!(pf.position(&spy()), position(0));
     assert!(pf.fills().is_empty());
     assert_eq!(pf.orders().len(), 1);
     assert_eq!(pf.orders()[0].state().reason(), TerminationReason::Cancel);

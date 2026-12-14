@@ -59,7 +59,7 @@ impl<R> Traded<R> for Cycle {
         // ---------------------------------
         // New lines
         // ---------------------------------
-        self.state.done = all_over && *pf.position(&self.config.instrument) == Position::Flat;
+        self.state.done = all_over && pf.position(&self.config.instrument) == Position::Flat;
         // --------------------------------
         // END
         // --------------------------------

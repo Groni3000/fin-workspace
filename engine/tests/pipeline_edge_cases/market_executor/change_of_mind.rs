@@ -24,7 +24,7 @@ fn flat_again_before_the_buy_fills_sells_it_at_once() {
             "04:00.000  candle 103, held 0, want 0",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(0));
+    assert_eq!(pf.position(&spy()), position(0));
     assert!(oms.is_empty(), "nothing left in flight");
 }
 
@@ -51,6 +51,6 @@ fn back_and_forth_before_anything_fills_sends_one_order_per_change() {
             "05:00.000  candle 104, held 1, want 1",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(1));
+    assert_eq!(pf.position(&spy()), position(1));
     assert!(oms.is_empty(), "nothing left in flight");
 }

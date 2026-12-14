@@ -199,7 +199,7 @@ mod reconcile {
 
         // oms should have pushed fill into the portfolio
         assert!(
-            portfolio.position(&instrument) == &fill.as_position(),
+            portfolio.position(&instrument) == fill.as_position(),
             "{}",
             portfolio.position(&instrument)
         );
@@ -230,7 +230,7 @@ mod reconcile {
         // Final asserts: oms should be empty, portfolio should have all fills and a terminated order
         check_oms_state(&oms, 0, 0, 0);
         assert!(
-            *portfolio.position(&instrument)
+            portfolio.position(&instrument)
                 == match order_new.side() {
                     Side::Buy => Position::Long(order_new.quantity()),
                     Side::Sell => Position::Short(order_new.quantity()),
@@ -339,7 +339,7 @@ mod reconcile {
 
         // oms should have pushed fill into the portfolio
         assert!(
-            portfolio.position(&instrument) == &fill.as_position(),
+            portfolio.position(&instrument) == fill.as_position(),
             "{}",
             portfolio.position(&instrument)
         );
@@ -379,11 +379,11 @@ mod reconcile {
         assert!(portfolio.fills().len() == 2, "{:#?}", portfolio);
         assert!(
             portfolio.position(&instrument)
-                == &(fill.as_position() + fill_lmt.as_position()).expect("correct Add"),
+                == (fill.as_position() + fill_lmt.as_position()).expect("correct Add"),
             "{:#?}",
             portfolio.position(&instrument)
         );
-        let last_known_pf_position = *portfolio.position(&instrument);
+        let last_known_pf_position = portfolio.position(&instrument);
 
         // leaves for MKT order is not changed
         assert_eq!(
@@ -423,11 +423,11 @@ mod reconcile {
         assert!(portfolio.fills().len() == 3, "{:#?}", portfolio);
         assert!(
             portfolio.position(&instrument)
-                == &(last_known_pf_position + fill_lmt.as_position()).expect("correct Add"),
+                == (last_known_pf_position + fill_lmt.as_position()).expect("correct Add"),
             "{:#?}",
             portfolio.position(&instrument)
         );
-        let last_known_pf_position = *portfolio.position(&instrument);
+        let last_known_pf_position = portfolio.position(&instrument);
 
         // leaves for MKT order is not changed
         assert_eq!(
@@ -475,7 +475,7 @@ mod reconcile {
         assert!(portfolio.fills().len() == 4, "{:#?}", portfolio);
         assert!(
             portfolio.position(&instrument)
-                == &(last_known_pf_position + fill.as_position()).expect("correct Add"),
+                == (last_known_pf_position + fill.as_position()).expect("correct Add"),
             "{:#?}",
             portfolio.position(&instrument)
         );
@@ -700,7 +700,7 @@ mod reconcile {
         assert_eq!(portfolio.fills().len(), 1, "{:#?}", portfolio);
         assert_eq!(
             portfolio.position(&instrument),
-            &fill.as_position(),
+            fill.as_position(),
             "{:#?}",
             portfolio.position(&instrument)
         );
@@ -777,7 +777,7 @@ mod reconcile {
         assert_eq!(portfolio.fills().len(), 1, "{:#?}", portfolio);
         assert_eq!(
             portfolio.position(&instrument),
-            &fill.as_position(),
+            fill.as_position(),
             "{:#?}",
             portfolio.position(&instrument)
         );
@@ -823,7 +823,7 @@ mod reconcile {
         assert_eq!(portfolio.fills().len(), 2, "{:#?}", portfolio);
         assert_eq!(
             portfolio.position(&instrument),
-            &Position::Long(q),
+            Position::Long(q),
             "{:#?}",
             portfolio.position(&instrument)
         );
@@ -920,7 +920,7 @@ mod reconcile {
         check_oms_state(&oms, 0, 0, 0);
         assert_eq!(
             portfolio.position(&instrument),
-            &Position::Flat,
+            Position::Flat,
             "{:#?}",
             portfolio
         );
@@ -995,7 +995,7 @@ mod reconcile {
         assert!(portfolio.fills().is_empty(), "{:#?}", portfolio);
         assert_eq!(
             portfolio.position(&instrument),
-            &Position::Flat,
+            Position::Flat,
             "{:#?}",
             portfolio
         );

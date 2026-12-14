@@ -105,7 +105,7 @@ fn main() {
         .map(|(ts, what)| (ts, what.to_string()))
         .collect();
     assert_eq!(strategy.seen, expected);
-    assert_eq!(pf.position(&spy), &Position::Flat);
+    assert_eq!(pf.position(&spy), Position::Flat);
 
     let expected = [
         "1970-01-01T00:01:00Z  send market order Buy 1",

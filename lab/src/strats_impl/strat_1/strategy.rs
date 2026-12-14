@@ -187,7 +187,7 @@ impl<E: EndOfTrading> Strategy<E> {
     fn prune_settled(&mut self, pf: &Portfolio) {
         let mut settling = std::mem::take(&mut self.state.settling);
         settling.retain(|instrument| {
-            let done = pf.position(instrument) == &Position::Flat
+            let done = pf.position(instrument) == Position::Flat
                 && self
                     .desired
                     .get(instrument)

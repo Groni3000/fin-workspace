@@ -32,7 +32,7 @@ impl Traded<Record> for BuyOnce {
             _ => event_line(event, pf),
         };
         tracing::info!(target: "trace", "{what}");
-        self.done = *pf.position(&spy()) == position(1);
+        self.done = pf.position(&spy()) == position(1);
     }
 
     fn desired(&self) -> &HashMap<Instrument, Desired> {
@@ -63,5 +63,5 @@ fn the_run_stops_once_the_strategy_is_done() {
             "02:00.200  fill Buy 1 @ 101, held 1",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(1));
+    assert_eq!(pf.position(&spy()), position(1));
 }

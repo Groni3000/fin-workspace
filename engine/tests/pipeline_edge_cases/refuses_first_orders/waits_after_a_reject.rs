@@ -29,5 +29,5 @@ fn a_refused_order_goes_out_again_after_a_wait_that_doubles() {
             "03:00.000  candle 102, held 1, want 1",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(1));
+    assert_eq!(pf.position(&spy()), position(1));
 }
