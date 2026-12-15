@@ -86,7 +86,7 @@ pub fn balance(raw: &GetAccountResponseBalancesInner) -> Result<Balance, ParseEr
 
 pub fn open_order(
     raw: &GetOpenOrdersResponseInner,
-    symbols: &impl VenueSymbols,
+    symbols: &impl VenueSymbols<Name = String>,
 ) -> Result<OpenOrder, ParseError> {
     let symbol = field("symbol", &raw.symbol)?.clone();
     let client_id = field("clientOrderId", &raw.client_order_id)?;
@@ -165,7 +165,7 @@ pub async fn balances(client: &RestApi) -> Result<Vec<Balance>, BoxError> {
 
 pub async fn open_orders(
     client: &RestApi,
-    symbols: &impl VenueSymbols,
+    symbols: &impl VenueSymbols<Name = String>,
 ) -> Result<Vec<OpenOrder>, BoxError> {
     let params = GetOpenOrdersParams::builder().build()?;
     let orders = client.get_open_orders(params).await?.data().await?;

@@ -12,8 +12,8 @@ pub trait VenueSymbols {
     /// What the venue calls `instrument`. `None` if it can't be traded there.
     fn name(&self, instrument: &Instrument) -> Option<Self::Name>;
 
-    /// The instrument the venue's `name` stands for, in what it reports.
-    fn instrument(&self, name: &str) -> Option<Instrument>;
+    /// The instrument `name` stands for, in what the venue reports.
+    fn instrument(&self, name: &Self::Name) -> Option<Instrument>;
 
     /// A price the venue reports for `instrument`, in our units. `None` if it doesn't fit.
     fn price_from_venue(&self, instrument: &Instrument, price: Price) -> Option<Price>;
@@ -30,7 +30,7 @@ impl VenueSymbols for SymbolTable {
         SymbolTable::name(self, instrument).map(str::to_owned)
     }
 
-    fn instrument(&self, name: &str) -> Option<Instrument> {
+    fn instrument(&self, name: &String) -> Option<Instrument> {
         SymbolTable::instrument(self, name)
     }
 
@@ -70,8 +70,8 @@ mod tests {
         table.insert(eth_usdt(), "ETHUSDT").unwrap();
         let venue: &dyn VenueSymbols<Name = String> = &table;
         assert_eq!(venue.name(&eth_usdt()).as_deref(), Some("ETHUSDT"));
-        assert_eq!(venue.instrument("ETHUSDT"), Some(eth_usdt()));
-        assert_eq!(venue.instrument("BTCUSDT"), None);
+        assert_eq!(venue.instrument(&"ETHUSDT".to_owned()), Some(eth_usdt()));
+        assert_eq!(venue.instrument(&"BTCUSDT".to_owned()), None);
         let price = Price::from_str_unchecked("2500.25");
         assert_eq!(venue.price_from_venue(&eth_usdt(), price), Some(price));
         assert_eq!(venue.price_to_venue(&eth_usdt(), price), Some(price));

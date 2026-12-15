@@ -189,7 +189,7 @@ struct Report {
 }
 
 /// Parses one message. Instruments are the ones `symbols` gives for the reports' symbols.
-pub fn parse(raw: &str, symbols: &impl VenueSymbols) -> Result<Update, ParseError> {
+pub fn parse(raw: &str, symbols: &impl VenueSymbols<Name = String>) -> Result<Update, ParseError> {
     let envelope: Envelope = serde_json::from_str(raw).map_err(ParseError::Json)?;
     match envelope.event {
         Some(Event::Execution(report)) => execution(*report, symbols),
@@ -209,7 +209,7 @@ pub fn parse(raw: &str, symbols: &impl VenueSymbols) -> Result<Update, ParseErro
     }
 }
 
-fn execution(r: Report, symbols: &impl VenueSymbols) -> Result<Update, ParseError> {
+fn execution(r: Report, symbols: &impl VenueSymbols<Name = String>) -> Result<Update, ParseError> {
     let Ok(order_id) = r.c.parse::<OrderId>() else {
         return Ok(Update::Foreign { client_id: r.c });
     };
