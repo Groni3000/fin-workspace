@@ -865,6 +865,7 @@ dependencies = [
 name = "engine"
 version = "0.3.0-rc.3"
 dependencies = [
+ "criterion",
  "foldhash",
  "instrid",
  "jiff 1.0.1",
