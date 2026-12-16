@@ -23,9 +23,9 @@
 //!
 //! Nothing here reads a clock or does I/O: the caller passes the times.
 
-use std::time::Duration;
+use std::{error::Error, fmt, time::Duration};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
 /// What to do with orders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,16 +97,133 @@ impl OnFeed for Defaults {}
 /// The limits, set by whoever knows the feed: none has a default that would fit every feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// A candle that closed at most this long before it arrived is current.
-    pub current_within: Duration,
-    /// Once current, a candle is behind only when it closed longer than this before it
-    /// arrived. At least [`current_within`](Self::current_within).
-    pub behind_after: Duration,
-    /// No sign of life for this long: silent.
-    pub silent_after: Duration,
-    /// Silent for this long after the halt began: not back.
-    pub give_up_after: Duration,
+    current_within: Duration,
+    behind_after: Duration,
+    silent_after: Duration,
+    give_up_after: Duration,
 }
+
+impl Limits {
+    /// None may be zero, and `behind_after` is at least `current_within`: a candle in between
+    /// would be behind once current and current once behind, switching on every candle.
+    pub fn new(
+        current_within: Duration,
+        behind_after: Duration,
+        silent_after: Duration,
+        give_up_after: Duration,
+    ) -> Result<Self, LimitsError> {
+        let limits = [
+            ("current_within", current_within),
+            ("behind_after", behind_after),
+            ("silent_after", silent_after),
+            ("give_up_after", give_up_after),
+        ];
+        if let Some((limit, _)) = limits.iter().find(|(_, d)| d.is_zero()) {
+            return Err(LimitsError::Zero { limit });
+        }
+        if behind_after < current_within {
+            return Err(LimitsError::BehindBeforeCurrent {
+                behind_after,
+                current_within,
+            });
+        }
+        Ok(Self {
+            current_within,
+            behind_after,
+            silent_after,
+            give_up_after,
+        })
+    }
+
+    /// [`new`](Self::new), from durations as people write them: `"30s"`, `"5m"`, `"1m 30s"`.
+    pub fn parse(
+        current_within: &str,
+        behind_after: &str,
+        silent_after: &str,
+        give_up_after: &str,
+    ) -> Result<Self, LimitsError> {
+        let duration = |limit: &'static str, value: &str| {
+            value
+                .parse::<SignedDuration>()
+                .ok()
+                .and_then(|d| Duration::try_from(d).ok())
+                .ok_or_else(|| LimitsError::NotADuration {
+                    limit,
+                    value: value.to_owned(),
+                })
+        };
+        Self::new(
+            duration("current_within", current_within)?,
+            duration("behind_after", behind_after)?,
+            duration("silent_after", silent_after)?,
+            duration("give_up_after", give_up_after)?,
+        )
+    }
+
+    /// A candle that closed at most this long before it arrived is current.
+    pub fn current_within(&self) -> Duration {
+        self.current_within
+    }
+
+    /// Once current, a candle is behind only when it closed longer than this before it
+    /// arrived.
+    pub fn behind_after(&self) -> Duration {
+        self.behind_after
+    }
+
+    /// No sign of life for this long: silent.
+    pub fn silent_after(&self) -> Duration {
+        self.silent_after
+    }
+
+    /// Silent for this long after the halt began: not back.
+    pub fn give_up_after(&self) -> Duration {
+        self.give_up_after
+    }
+}
+
+/// Why [`Limits`] can't be used. Each names the limit by its field name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitsError {
+    /// Not a duration, or a negative one.
+    NotADuration {
+        limit: &'static str,
+        value: String,
+    },
+    Zero {
+        limit: &'static str,
+    },
+    BehindBeforeCurrent {
+        behind_after: Duration,
+        current_within: Duration,
+    },
+}
+
+impl fmt::Display for LimitsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let written = |d: Duration| {
+            SignedDuration::try_from(d).map_or_else(|_| format!("{d:?}"), |d| format!("{d:#}"))
+        };
+        match self {
+            Self::NotADuration { limit, value } => write!(
+                f,
+                "{limit} = \"{value}\": expected a duration like \"30s\" or \"5m\""
+            ),
+            Self::Zero { limit } => write!(f, "{limit} is zero"),
+            Self::BehindBeforeCurrent {
+                behind_after,
+                current_within,
+            } => write!(
+                f,
+                "behind_after = \"{}\" is shorter than current_within = \"{}\": a candle in between would switch on every candle",
+                written(*behind_after),
+                written(*current_within),
+            ),
+        }
+    }
+}
+
+impl Error for LimitsError {}
 
 /// Follows one feed. Starts as [`Action::Simulate`]: no order goes to the venue before a
 /// current candle says it may.
@@ -126,18 +243,7 @@ pub struct Liveness<P> {
 
 impl<P: OnFeed> Liveness<P> {
     /// Following from `start`: silence and quiet are counted from there.
-    ///
-    /// # Panics
-    ///
-    /// If `behind_after` is shorter than `current_within`: a candle in between would be
-    /// behind once current and current once behind, switching on every candle.
     pub fn new(on: P, limits: Limits, start: Timestamp) -> Self {
-        assert!(
-            limits.behind_after >= limits.current_within,
-            "behind_after ({:?}) shorter than current_within ({:?})",
-            limits.behind_after,
-            limits.current_within
-        );
         Self {
             on,
             limits,

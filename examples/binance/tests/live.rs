@@ -41,12 +41,9 @@ const WATCHDOG: Watchdog = Watchdog {
 
 /// Never gives up within a test.
 /// The template's limits for testnet's 1-second candles.
-const TESTNET: Limits = Limits {
-    current_within: Duration::from_secs(2),
-    behind_after: Duration::from_secs(10),
-    silent_after: Duration::from_secs(30),
-    give_up_after: Duration::from_secs(10 * 60),
-};
+fn testnet() -> Limits {
+    Limits::parse("2s", "10s", "30s", "10m").unwrap()
+}
 
 const PATIENT: user_feed::Watchdog = user_feed::Watchdog {
     check_every: Duration::from_secs(60),
@@ -164,7 +161,7 @@ fn holding_nothing(mut queue: LiveQueue) -> LiveQueue {
 /// [`started`], judging candles as Binance's 1-second ones are: [`candle_at`]'s are days old,
 /// so orders go to the simulator.
 fn started_behind(rest: Option<String>) -> (LiveQueue, Binance) {
-    started_judging(rest, TESTNET)
+    started_judging(rest, testnet())
 }
 
 /// [`started_behind`], judging candles by `limits`.
@@ -745,11 +742,7 @@ fn orders_go_to_binance_once_the_simulator_owes_nothing() {
 #[test]
 fn falling_behind_sends_orders_to_the_simulator_again() {
     let (_runtime, rest, posts) = counting_rest();
-    let limits = Limits {
-        current_within: Duration::from_secs(2),
-        behind_after: Duration::from_secs(2),
-        ..TESTNET
-    };
+    let limits = Limits::parse("2s", "2s", "30s", "10m").unwrap();
     let (mut queue, binance) = started_judging(Some(rest.url.clone()), limits);
     let second = just_closed();
     binance.market.send(Command::Send(trade_at(second)));
@@ -780,11 +773,7 @@ fn falling_behind_sends_orders_to_the_simulator_again() {
 #[test]
 fn binance_holds_what_our_fills_there_add_up_to() {
     let (_runtime, rest, _posts) = counting_rest();
-    let limits = Limits {
-        current_within: Duration::from_secs(2),
-        behind_after: Duration::from_secs(2),
-        ..TESTNET
-    };
+    let limits = Limits::parse("2s", "2s", "30s", "10m").unwrap();
     let (mut queue, binance) = started_judging(Some(rest.url.clone()), limits);
     let second = just_closed();
     binance.market.send(Command::Send(trade_at(second)));
@@ -833,12 +822,13 @@ const STEADY: Watchdog = Watchdog {
 
 /// Every candle current; silent after 1 s, and given up `give_up_after` into the halt.
 fn silent_after_a_second(give_up_after: Duration) -> Liveness<Defaults> {
-    let limits = Limits {
-        current_within: Duration::MAX,
-        behind_after: Duration::MAX,
-        silent_after: Duration::from_secs(1),
+    let limits = Limits::new(
+        Duration::MAX,
+        Duration::MAX,
+        Duration::from_secs(1),
         give_up_after,
-    };
+    )
+    .unwrap();
     Liveness::new(Defaults, limits, jiff::Timestamp::now())
 }
 
@@ -994,11 +984,7 @@ fn start_on_recording(
             (server, user)
         })
     });
-    let impatient = Limits {
-        silent_after: Duration::from_secs(5),
-        give_up_after: Duration::from_secs(5),
-        ..TESTNET
-    };
+    let impatient = Limits::parse("2s", "10s", "5s", "5s").unwrap();
     let queue = LiveQueue::start(
         venue(nowhere, url, rest),
         Market::Recording(path.clone()),

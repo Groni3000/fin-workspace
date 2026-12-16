@@ -65,12 +65,13 @@ pub fn trade_at(s: i64) -> String {
 /// instead of hanging.
 #[allow(dead_code)]
 pub fn always_current() -> Liveness<Defaults> {
-    let limits = Limits {
-        current_within: Duration::MAX,
-        behind_after: Duration::MAX,
-        silent_after: Duration::from_secs(10),
-        give_up_after: Duration::from_secs(10),
-    };
+    let limits = Limits::new(
+        Duration::MAX,
+        Duration::MAX,
+        Duration::from_secs(10),
+        Duration::from_secs(10),
+    )
+    .unwrap();
     Liveness::new(Defaults, limits, jiff::Timestamp::now())
 }
 

@@ -564,7 +564,6 @@ fn hold(held: &mut HashMap<Instrument, Holding>, fill: &Fill) {
 #[cfg(test)]
 mod tests {
     use std::collections::{BinaryHeap, VecDeque};
-    use std::time::Duration;
 
     use engine::event::{EventSource, Kind};
     use engine::liveness::{Action, Defaults, Limits, Liveness};
@@ -591,12 +590,9 @@ mod tests {
     use crate::kline::Kline;
     use crate::rms::Observed;
 
-    const LIMITS: Limits = Limits {
-        current_within: Duration::from_secs(2),
-        behind_after: Duration::from_secs(10),
-        silent_after: Duration::from_secs(30),
-        give_up_after: Duration::from_secs(600),
-    };
+    fn limits() -> Limits {
+        Limits::parse("2s", "10s", "30s", "10m").unwrap()
+    }
 
     /// A queue on a bridge whose task does nothing: the test hands it what the feeds would.
     fn queue() -> LiveQueue {
@@ -604,7 +600,7 @@ mod tests {
         LiveQueue {
             bridge,
             executor: Executor::new(),
-            liveness: Liveness::new(Defaults, LIMITS, Timestamp::now()),
+            liveness: Liveness::new(Defaults, limits(), Timestamp::now()),
             to_binance: false,
             switching: None,
             sim: MarketExecutor::new(LATENCY_NS, LATENCY_NS, LATENCY_NS, LATENCY_NS),

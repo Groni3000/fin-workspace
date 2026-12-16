@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug, Display};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use binance_sdk::config::{
     ConfigurationRestApi, ConfigurationRestApiBuilder, ConfigurationWebsocketApi,
@@ -13,7 +12,6 @@ use binance_sdk::config::{
 use binance_sdk::models::ConfigBuildError;
 use binance_sdk::spot::rest_api::RestApi;
 use engine::liveness::Limits;
-use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::Env;
@@ -86,31 +84,13 @@ struct RawLiveness {
 
 impl RawLiveness {
     fn check(&self) -> Result<Limits, ProfileError> {
-        let duration = |key: &str, value: &str| {
-            value
-                .parse::<SignedDuration>()
-                .ok()
-                .and_then(|d| Duration::try_from(d).ok())
-                .filter(|d| !d.is_zero())
-                .ok_or_else(|| {
-                    ProfileError::Liveness(format!(
-                        "liveness.{key} = \"{value}\": expected a duration like \"30s\" or \"5m\""
-                    ))
-                })
-        };
-        let limits = Limits {
-            current_within: duration("current_within", &self.current_within)?,
-            behind_after: duration("behind_after", &self.behind_after)?,
-            silent_after: duration("silent_after", &self.silent_after)?,
-            give_up_after: duration("give_up_after", &self.give_up_after)?,
-        };
-        if limits.behind_after < limits.current_within {
-            return Err(ProfileError::Liveness(format!(
-                "liveness.behind_after = \"{}\" is shorter than current_within = \"{}\": a candle in between would switch on every candle",
-                self.behind_after, self.current_within
-            )));
-        }
-        Ok(limits)
+        Limits::parse(
+            &self.current_within,
+            &self.behind_after,
+            &self.silent_after,
+            &self.give_up_after,
+        )
+        .map_err(|e| ProfileError::Liveness(format!("liveness.{e}")))
     }
 }
 
@@ -290,6 +270,8 @@ fn absolute(field: &'static str, path: PathBuf) -> Result<PathBuf, ProfileError>
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// A directory of its own per test, removed on drop.
@@ -334,12 +316,13 @@ mod tests {
         assert_eq!(profile.env, Env::Testnet);
         assert_eq!(
             profile.liveness,
-            Limits {
-                current_within: Duration::from_secs(2),
-                behind_after: Duration::from_secs(10),
-                silent_after: Duration::from_secs(30),
-                give_up_after: Duration::from_secs(600),
-            }
+            Limits::new(
+                Duration::from_secs(2),
+                Duration::from_secs(10),
+                Duration::from_secs(30),
+                Duration::from_secs(600),
+            )
+            .unwrap()
         );
         assert_eq!(profile.keys.api_key, "the-api-key");
         assert_eq!(profile.keys.private_key, b"PEM BYTES");
@@ -531,12 +514,13 @@ mod tests {
         let profile = Profile::from_toml(&text, "p", no_env).unwrap();
         assert_eq!(
             profile.liveness,
-            Limits {
-                current_within: Duration::from_millis(1500),
-                behind_after: Duration::from_secs(90),
-                silent_after: Duration::from_secs(45),
-                give_up_after: Duration::from_secs(3600),
-            }
+            Limits::new(
+                Duration::from_millis(1500),
+                Duration::from_secs(90),
+                Duration::from_secs(45),
+                Duration::from_secs(3600),
+            )
+            .unwrap()
         );
     }
 
@@ -582,12 +566,13 @@ mod tests {
             let raw: RawLiveness = profile["liveness"].clone().try_into().unwrap();
             assert_eq!(
                 raw.check().unwrap(),
-                Limits {
-                    current_within: Duration::from_secs(2),
-                    behind_after: Duration::from_secs(10),
-                    silent_after: Duration::from_secs(30),
-                    give_up_after: Duration::from_secs(600),
-                },
+                Limits::new(
+                    Duration::from_secs(2),
+                    Duration::from_secs(10),
+                    Duration::from_secs(30),
+                    Duration::from_secs(600),
+                )
+                .unwrap(),
                 "{name}"
             );
         }

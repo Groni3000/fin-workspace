@@ -6,12 +6,9 @@ use engine::liveness::{Action, Defaults, Limits, Liveness, OnFeed};
 use jiff::Timestamp;
 
 /// As for Binance's 1-second candles.
-const LIMITS: Limits = Limits {
-    current_within: Duration::from_secs(2),
-    behind_after: Duration::from_secs(10),
-    silent_after: Duration::from_secs(30),
-    give_up_after: Duration::from_secs(60),
-};
+fn limits() -> Limits {
+    Limits::parse("2s", "10s", "30s", "1m").unwrap()
+}
 
 /// `hh:mm:ss[.fff]` on a fixed day.
 fn at(time: &str) -> Timestamp {
@@ -34,7 +31,7 @@ enum In {
 
 /// Plays `steps` from `start`; one line per change of action.
 fn play(on: impl OnFeed, start: Timestamp, steps: Vec<(Timestamp, In)>) -> Vec<String> {
-    let mut liveness = Liveness::new(on, LIMITS, start);
+    let mut liveness = Liveness::new(on, limits(), start);
     let mut lines = Vec::new();
     for (time, input) in steps {
         let (what, changed) = match input {
@@ -69,7 +66,7 @@ fn ticks(from: Timestamp, seconds: u32) -> Vec<(Timestamp, In)> {
 
 #[test]
 fn it_simulates_until_a_current_candle_says_it_may_trade() {
-    let liveness = Liveness::new(Defaults, LIMITS, at("10:00:00"));
+    let liveness = Liveness::new(Defaults, limits(), at("10:00:00"));
     assert_eq!(liveness.action(), &Action::Simulate);
 
     // 08:00–09:00, read at full speed at 10:00, then a candle 0.3 s after it closed.
@@ -261,11 +258,51 @@ fn one_case_can_be_overridden_and_the_rest_stay_default() {
 }
 
 #[test]
-#[should_panic(expected = "behind_after (1s) shorter than current_within (2s)")]
-fn limits_that_would_switch_on_every_candle_are_refused() {
-    let limits = Limits {
-        behind_after: Duration::from_secs(1),
-        ..LIMITS
-    };
-    Liveness::new(Defaults, limits, at("10:00:00"));
+fn limits_as_people_write_them() {
+    let limits = Limits::parse("1s 500ms", "1m 30s", "30s", "1h").unwrap();
+    assert_eq!(
+        [
+            limits.current_within(),
+            limits.behind_after(),
+            limits.silent_after(),
+            limits.give_up_after(),
+        ],
+        [
+            Duration::from_millis(1500),
+            Duration::from_secs(90),
+            Duration::from_secs(30),
+            Duration::from_secs(3600),
+        ]
+    );
+    assert_eq!(
+        Limits::new(
+            Duration::from_millis(1500),
+            Duration::from_secs(90),
+            Duration::from_secs(30),
+            Duration::from_secs(3600)
+        ),
+        Ok(limits)
+    );
+}
+
+#[test]
+fn limits_that_cannot_be_used_are_refused() {
+    let refused = [
+        ("two", "10s", "30s", "1m"),
+        ("2s", "-10s", "30s", "1m"),
+        ("2s", "10s", "0s", "1m"),
+        ("5s", "3s", "30s", "1m"),
+        ("1m 30s", "1m", "30s", "1m"),
+    ]
+    .map(|(c, b, s, g)| Limits::parse(c, b, s, g).unwrap_err().to_string());
+    assert_eq!(
+        refused,
+        [
+            "current_within = \"two\": expected a duration like \"30s\" or \"5m\"",
+            "behind_after = \"-10s\": expected a duration like \"30s\" or \"5m\"",
+            "silent_after is zero",
+            "behind_after = \"3s\" is shorter than current_within = \"5s\": a candle in between would switch on every candle",
+            "behind_after = \"1m\" is shorter than current_within = \"1m 30s\": a candle in between would switch on every candle",
+        ]
+    );
 }
