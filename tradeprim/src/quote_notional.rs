@@ -171,7 +171,8 @@ impl Display for QuoteNotional {
         // unsigned_abs can't overflow, even at i128::MIN
         let abs = self.value.unsigned_abs();
         let integer = abs / Self::SCALE as u128;
-        let mut fraction = abs % Self::SCALE as u128;
+        // Below the scale, 1e9: a u64, whose divisions are cheaper than a u128's.
+        let mut fraction = (abs % Self::SCALE as u128) as u64;
 
         if self.value < 0 {
             write!(f, "-")?;

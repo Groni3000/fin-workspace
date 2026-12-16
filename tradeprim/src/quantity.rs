@@ -133,12 +133,17 @@ impl Quantity {
 impl Display for Quantity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let int = self.value / Self::SCALE;
-        let frac = self.value % Self::SCALE;
-        if frac == 0 {
-            write!(f, "{int}")
-        } else {
-            write!(f, "{int}.{}", format!("{frac:09}").trim_end_matches('0'))
+        let mut fraction = self.value % Self::SCALE;
+        if fraction == 0 {
+            return write!(f, "{int}");
         }
+        // Trim trailing zeros, tracking the width the rest must still pad to:
+        let mut width = Self::PRECISION as usize;
+        while fraction.is_multiple_of(10) {
+            fraction /= 10;
+            width -= 1;
+        }
+        write!(f, "{int}.{fraction:0width$}")
     }
 }
 
