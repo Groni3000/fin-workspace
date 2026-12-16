@@ -83,7 +83,6 @@ pub fn startup(
                 .send(&format!("{prefix}: starting, errors come here"))
                 .map_err(|e| format!("Telegram: {e}"))?;
             let (notifier, flush) = notify::start(prefix.clone(), telegram);
-            flush.on_panic(FLUSH_WAIT);
             let _ = notified.set(flush);
             println!("notifications: Telegram");
             Some(notifier)
@@ -91,6 +90,10 @@ pub fn startup(
     };
     let clock = SimClock::new();
     telemetry::init_with(clock.clone(), LOGS, &prefix, notifier)?;
+    crate::log_panics();
+    if let Some(flush) = notified.get() {
+        flush.on_panic(FLUSH_WAIT);
+    }
     println!("{symbol} on {name} ({:?}); logs in {LOGS}", profile.env);
 
     let observed = Observed::default();
@@ -167,7 +170,7 @@ pub fn quantity(quantity: &str, listed: &Listed) -> Result<NonZeroQuantity, BoxE
 pub fn done(oms: &Oms, pf: &Portfolio, instrument: Instrument) -> String {
     format!(
         "done: held {}, {} orders unacked, {} working",
-        pf.position(&instrument),
+        pf.holding(&instrument),
         oms.unacked().len(),
         oms.working().len()
     )
@@ -217,5 +220,31 @@ impl<S: Traded<Record>> Traded<Record> for Printed<S> {
 
     fn done(&self) -> bool {
         self.inner.done()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oms::holding::Holding;
+    use tradeprim::{position::Position, price::Price, quantity::Quantity};
+
+    use super::*;
+    use crate::instruments;
+
+    #[test]
+    fn the_end_line_says_what_is_held_and_at_what_price() {
+        let instrument = instruments::btc_usdt().instrument;
+        let mut pf = Portfolio::new();
+        assert_eq!(
+            done(&Oms::default(), &pf, instrument),
+            "done: held 0, 0 orders unacked, 0 working"
+        );
+        let qty = Quantity::from_str_unchecked("0.0002").non_zero().unwrap();
+        let entry = Price::from_str_unchecked("97250.5");
+        pf.set_holding(instrument, Holding::new(Position::Long(qty), entry));
+        assert_eq!(
+            done(&Oms::default(), &pf, instrument),
+            "done: held 0.0002 at 97250.5, 0 orders unacked, 0 working"
+        );
     }
 }

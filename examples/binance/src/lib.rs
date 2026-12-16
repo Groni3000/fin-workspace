@@ -20,6 +20,35 @@ pub mod strategies;
 pub mod user_feed;
 pub mod user_stream;
 
+pub use panic::log_panics;
+
+mod panic {
+    /// Sends every panic to the log as well as to stderr, on one line: where, what, and on
+    /// which thread.
+    ///
+    /// With Telegram on, the line goes to the chat too ([`crate::notify::Flush::on_panic`] waits
+    /// for it). A panic — a broken invariant in a strategy, a feed's thread dying — otherwise
+    /// goes to stderr only, outside the log. The previous hook still runs, so stderr keeps the
+    /// usual message and backtrace.
+    pub fn log_panics() {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let message = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".to_owned());
+            let location = info
+                .location()
+                .map_or_else(|| "?".to_owned(), ToString::to_string);
+            let thread = std::thread::current().name().map(str::to_owned);
+            tracing::error!(thread, "panicked at {location}: {message}");
+            previous(info);
+        }));
+    }
+}
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use binance_sdk::config::{

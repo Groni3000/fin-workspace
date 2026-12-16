@@ -124,15 +124,14 @@ impl Flush {
         true
     }
 
-    /// From now on a panic is logged as an error, and waits up to `at_most` for the lines to go
-    /// out, before the usual panic message.
+    /// From now on a panic waits up to `at_most` for the lines to go out, after the hooks set
+    /// before this one: [`crate::log_panics`] first, so the panic is one of the lines.
     pub fn on_panic(&self, at_most: Duration) {
         let flush = self.clone();
-        let usual = std::panic::take_hook();
+        let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            panic::log(info);
+            before(info);
             flush.wait(at_most);
-            usual(info);
         }));
     }
 }
@@ -190,13 +189,6 @@ fn message(name: &str, lines: &[String], dropped: usize) -> String {
         let _ = write!(text, "\n… and {more} more");
     }
     text
-}
-
-/// Its own module, so the line says `[panic]`.
-mod panic {
-    pub(super) fn log(info: &std::panic::PanicHookInfo<'_>) {
-        tracing::error!("{info}");
-    }
 }
 
 /// Who logged an event, its message, then its fields.
