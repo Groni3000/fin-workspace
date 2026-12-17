@@ -3,11 +3,12 @@ use foldhash::{HashMap, HashMapExt};
 use futchain::{FutChain, eot::EndOfTrading};
 use instrid::instruments::{FuturesContract, Instrument};
 use jiff::{
-    civil::{Date, DateTime, time},
+    civil::{Date, DateTime, Weekday, time},
     tz::TimeZone,
 };
 use mdata::{
     Candle, HasInstrument, HasLastPrice, HasTimestamp, HasVolume, aggregation::SessionAggregator,
+    session::Session,
 };
 use oms::{desired::Desired, fill::Fill, portfolio::Portfolio, protocol::ExecEvent};
 use tradeprim::{position::Position, price::Price, quantity::Quantity};
@@ -80,6 +81,19 @@ impl State {
         traded_instrument: Option<Instrument>,
         eot_date: Option<Date>,
     ) -> State {
+        let session = Session::new(
+            TimeZone::get("America/Chicago").expect("the tz database has America/Chicago"),
+            time(17, 0, 0, 0),
+            time(16, 0, 0, 0),
+            &[
+                Weekday::Monday,
+                Weekday::Tuesday,
+                Weekday::Wednesday,
+                Weekday::Thursday,
+                Weekday::Friday,
+            ],
+        )
+        .expect("a session that opens and closes at different times");
         State {
             fired_today: false,
             last_known_date: Date::MIN,
@@ -88,11 +102,7 @@ impl State {
             traded_instrument,
             eot_date,
             settling: Vec::new(),
-            session_aggregator: SessionAggregator::new(
-                time(17, 0, 0, 0),
-                time(16, 0, 0, 0),
-                TimeZone::get("America/Chicago").expect("the tz database has America/Chicago"),
-            ),
+            session_aggregator: SessionAggregator::new(session),
         }
     }
 }

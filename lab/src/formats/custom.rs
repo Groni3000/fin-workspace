@@ -4,10 +4,10 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::formats::de_price_f64;
+use crate::formats::{Schema, de_price_f64};
 use tradeprim::{price::Price, volume::Volume};
 
-use mdata::{Candle, HasLastPrice, HasSymbol, HasTimestamp, HasVolume, Tagged};
+use mdata::{Candle, HasEnd, HasLastPrice, HasSymbol, HasTimestamp, HasVolume, Tagged};
 
 use std::{
     fmt::Display,
@@ -46,7 +46,7 @@ use rdkafka::{
 pub struct CustomDatabentoAggregatedCandle {
     pub symbol: String,
     // pub dataset: String,
-    // pub schema: String,
+    pub schema: Schema,
     pub instrument_id: u64,
     pub publisher_id: u64,
     #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
@@ -106,6 +106,12 @@ impl Ord for CustomDatabentoAggregatedCandle {
 impl HasTimestamp for CustomDatabentoAggregatedCandle {
     fn timestamp(&self) -> Timestamp {
         self.ts_event
+    }
+}
+
+impl HasEnd for CustomDatabentoAggregatedCandle {
+    fn end(&self) -> Timestamp {
+        self.ts_event + self.schema.candle_len()
     }
 }
 
