@@ -19,7 +19,7 @@ use instrid::{
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Candle, Ohlcv, Tagged};
 use oms::{
     desired::Desired, manager::Oms, portfolio::Portfolio, protocol::ExecEvent, rms::NaiveRms,
@@ -259,7 +259,8 @@ fn position(lots: i64) -> Position {
     }
 }
 
-/// A market-data stream is just an iterator of `Result`s. This one never fails.
+/// A one-minute candle. A market-data stream is just an iterator of `Result`s. This one never
+/// fails.
 ///
 /// A market order fills at the next candle's open, so the high and the low don't matter
 /// here: they're just the open and the close.
@@ -273,8 +274,9 @@ fn candle(
         Price::from_str_unchecked(open),
         Price::from_str_unchecked(close),
     );
+    let ts = Timestamp::from_second(secs).expect("valid timestamp");
     let candle = Ohlcv::new(
-        Timestamp::from_second(secs).expect("valid timestamp"),
+        ts..ts + SignedDuration::from_mins(1),
         open,
         open.max(close),
         open.min(close),

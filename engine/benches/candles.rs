@@ -15,7 +15,7 @@ use foldhash::{HashMap, HashMapExt};
 use instrid::asset::{Asset, AssetClass};
 use instrid::instruments::{Instrument, Stock};
 use instrid::mic::Mic;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Ohlcv, Tagged};
 use oms::desired::Desired;
 use oms::manager::Oms;
@@ -56,7 +56,7 @@ fn candles() -> Vec<Result<Record, Infallible>> {
             Ok(Tagged::new(
                 spy(),
                 Ohlcv::new(
-                    ts,
+                    ts..ts + SignedDuration::from_mins(1),
                     px(open),
                     px(open + 2 * quarter),
                     px(open - 2 * quarter),

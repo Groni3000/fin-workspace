@@ -18,7 +18,7 @@ use instrid::{
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Candle, Ohlcv, Tagged};
 use oms::{
     desired::Desired, manager::Oms, portfolio::Portfolio, protocol::ExecEvent, rms::NaiveRms,
@@ -238,6 +238,7 @@ fn exec_log(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A one-minute candle.
 fn candle(
     spy: Instrument,
     secs: i64,
@@ -247,7 +248,14 @@ fn candle(
     let ts = Timestamp::from_second(secs).expect("valid timestamp");
     Ok(Tagged::new(
         spy,
-        Ohlcv::new(ts, px(o), px(h), px(l), px(c), Volume::ZERO),
+        Ohlcv::new(
+            ts..ts + SignedDuration::from_mins(1),
+            px(o),
+            px(h),
+            px(l),
+            px(c),
+            Volume::ZERO,
+        ),
     ))
 }
 

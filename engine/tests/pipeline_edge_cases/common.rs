@@ -15,7 +15,7 @@ use instrid::{
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Candle, Ohlcv, Tagged};
 use oms::{
     desired::Desired,
@@ -138,7 +138,7 @@ pub fn position(lots: i64) -> Position {
     }
 }
 
-/// One candle a minute, from minute 1: `[open, high, low, close]` each.
+/// One-minute candles, from minute 1: `[open, high, low, close]` each.
 pub fn candles(ohlc: &[[&str; 4]]) -> Vec<Result<Record, std::io::Error>> {
     ohlc.iter()
         .zip(1..)
@@ -147,7 +147,14 @@ pub fn candles(ohlc: &[[&str; 4]]) -> Vec<Result<Record, std::io::Error>> {
             let ts = Timestamp::from_second(minute * 60).expect("valid timestamp");
             Ok(Tagged::new(
                 spy(),
-                Ohlcv::new(ts, px(o), px(h), px(l), px(c), Volume::ZERO),
+                Ohlcv::new(
+                    ts..ts + SignedDuration::from_mins(1),
+                    px(o),
+                    px(h),
+                    px(l),
+                    px(c),
+                    Volume::ZERO,
+                ),
             ))
         })
         .collect()

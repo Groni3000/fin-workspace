@@ -68,3 +68,32 @@ impl<R> HasInstrument for Tagged<R> {
         self.instrument
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use instrid::{
+        asset::{Asset, AssetClass},
+        instruments::Stock,
+        mic::Mic,
+    };
+    use jiff::SignedDuration;
+    use tradeprim::currency::Currency;
+
+    use super::*;
+    use crate::Ohlcv;
+
+    #[test]
+    fn a_tagged_candle_starts_and_ends_with_its_candle() {
+        let spy = Instrument::Stock(Stock::new(
+            Asset::new("SPY", AssetClass::Equity).unwrap(),
+            Asset::new("USD", AssetClass::Currency).unwrap(),
+            Mic::arcx(),
+            Currency::usd().into(),
+        ));
+        let (start, p) = (Timestamp::UNIX_EPOCH, Price::from_str_unchecked("1"));
+        let end = start + SignedDuration::from_mins(1);
+        let candle = Tagged::new(spy, Ohlcv::new(start..end, p, p, p, p, Volume::ZERO));
+
+        assert_eq!((candle.timestamp(), candle.end()), (start, end));
+    }
+}

@@ -2,7 +2,7 @@
 //! open.
 
 use engine::sim::{MarketExecutor, SimQueue};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Ohlcv, Tagged};
 use oms::{
     manager::Oms,
@@ -47,7 +47,7 @@ pub fn run_script_with<R: Rms>(
     run_scripted(queue(opens), wanted_lots, rms)
 }
 
-/// One candle a minute from minute 1, opening at `opens`, over `MarketExecutor` with
+/// One-minute candles from minute 1, opening at `opens`, over `MarketExecutor` with
 /// `LATENCY`.
 pub fn queue(
     opens: &[&str],
@@ -60,7 +60,14 @@ pub fn queue(
             let ts = Timestamp::from_second(minute * 60).expect("valid timestamp");
             Ok(Tagged::new(
                 spy(),
-                Ohlcv::new(ts, px, px, px, px, Volume::ZERO),
+                Ohlcv::new(
+                    ts..ts + SignedDuration::from_mins(1),
+                    px,
+                    px,
+                    px,
+                    px,
+                    Volume::ZERO,
+                ),
             ))
         })
         .collect();

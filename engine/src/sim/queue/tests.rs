@@ -5,7 +5,7 @@ use instrid::{
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Candle, HasInstrument, Ohlcv, Tagged};
 use oms::{
     OrderId,
@@ -105,13 +105,15 @@ fn spy() -> Instrument {
     ))
 }
 
-/// A candle at `ts`: the queue only looks at the time, so every price is 1.
+/// A candle at `ts`: the queue only looks at when it opens, so it lasts a nanosecond and every
+/// price is 1.
 fn bar(ts: i64) -> Result<Record, FeedFailure> {
     let px = Price::from_str_unchecked("1");
+    let ts = Timestamp::from_nanosecond(ts.into()).expect("i64 nanoseconds are in range");
     Ok(Tagged::new(
         spy(),
         Ohlcv::new(
-            Timestamp::from_nanosecond(ts.into()).expect("i64 nanoseconds are in range"),
+            ts..ts + SignedDuration::from_nanos(1),
             px,
             px,
             px,

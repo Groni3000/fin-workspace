@@ -13,7 +13,7 @@ use engine::{
     executor::Executor,
     sim::{MarketExecutor, MarketStopLimitExecutor, SimQueue},
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Candle, HasInstrument, Ohlcv, Tagged};
 use oms::{
     manager::Oms,
@@ -117,7 +117,17 @@ fn candles(candles: &[(i64, &str)]) -> Vec<Result<Record, std::io::Error>> {
         .map(|(minute, price)| {
             let ts = Timestamp::from_second(minute * 60).expect("valid timestamp");
             let p = Price::from_str_unchecked(price);
-            Ok(Tagged::new(spy(), Ohlcv::new(ts, p, p, p, p, Volume::ZERO)))
+            Ok(Tagged::new(
+                spy(),
+                Ohlcv::new(
+                    ts..ts + SignedDuration::from_mins(1),
+                    p,
+                    p,
+                    p,
+                    p,
+                    Volume::ZERO,
+                ),
+            ))
         })
         .collect()
 }

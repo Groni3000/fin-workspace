@@ -8,7 +8,7 @@ use instrid::{
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Ohlcv, Tagged};
 use oms::{
     order::{New, Order, OrderBuilder, OrderType},
@@ -38,16 +38,17 @@ pub const FILL: i64 = 5 * MS;
 pub type Record = Tagged<Ohlcv>;
 pub type Stream = std::vec::IntoIter<Result<Record, Infallible>>;
 
-/// A bar at `secs`, as `[open, high, low, close]`.
+/// A one-minute bar at `secs`, as `[open, high, low, close]`.
 pub fn bar(
     instrument: Instrument,
     secs: i64,
     [o, h, l, c]: [&str; 4],
 ) -> Result<Record, Infallible> {
+    let ts = Timestamp::from_second(secs).expect("valid timestamp");
     Ok(Tagged::new(
         instrument,
         Ohlcv::new(
-            Timestamp::from_second(secs).expect("valid timestamp"),
+            ts..ts + SignedDuration::from_mins(1),
             px(o),
             px(h),
             px(l),
