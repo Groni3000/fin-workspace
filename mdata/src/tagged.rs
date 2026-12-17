@@ -4,7 +4,7 @@ use instrid::instruments::Instrument;
 use jiff::Timestamp;
 use tradeprim::{price::Price, volume::Volume};
 
-use crate::record::{Candle, HasInstrument, HasLastPrice, HasTimestamp, HasVolume};
+use crate::record::{Candle, HasEnd, HasInstrument, HasLastPrice, HasTimestamp, HasVolume};
 
 /// A record paired with the instrument it belongs to.
 ///
@@ -27,6 +27,12 @@ impl<R> Tagged<R> {
 impl<R: HasTimestamp> HasTimestamp for Tagged<R> {
     fn timestamp(&self) -> Timestamp {
         self.record.timestamp()
+    }
+}
+
+impl<R: HasEnd> HasEnd for Tagged<R> {
+    fn end(&self) -> Timestamp {
+        self.record.end()
     }
 }
 
