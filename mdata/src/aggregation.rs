@@ -239,12 +239,12 @@ impl SessionAggregator {
 }
 
 /// Daily bars into Sunday-start weeks (Sun->Sat), matching pandas `to_period("W-SAT")`. ISO weeks
-/// would shear a Sunday-evening futures open into the previous week.
+/// would shear a Sunday-evening futures open into the previous week. A bar ends at the next
+/// Sunday's local midnight, whenever its last day closed.
 #[derive(Debug)]
 pub struct WeekAggregator {
     tz: TimeZone,
     candle: Option<Ohlcv>,
-    current_week_start: Option<Date>,
     last_ts: Timestamp,
 }
 
@@ -253,7 +253,6 @@ impl WeekAggregator {
         Self {
             tz,
             candle: None,
-            current_week_start: None,
             last_ts: Timestamp::MIN,
         }
     }
@@ -262,37 +261,29 @@ impl WeekAggregator {
         self.candle.as_ref()
     }
 
-    pub fn current_week_start(&self) -> Option<Date> {
-        self.current_week_start
-    }
-
     pub fn flush(&mut self) -> Option<Ohlcv> {
-        self.current_week_start = None;
         self.candle.take()
     }
 
-    /// The Sunday starting the week of `d`; `d` itself when it is a Sunday.
-    fn week_start(d: Date) -> Date {
-        d - d.weekday().to_sunday_zero_offset().days()
+    /// The local midnight that ends the week of `ts`.
+    fn week_end(&self, ts: Timestamp) -> Timestamp {
+        let date = self.tz.to_datetime(ts).date();
+        let sunday = date - date.weekday().to_sunday_zero_offset().days();
+        local_to_utc(&self.tz, sunday + 7.days(), Time::midnight())
     }
 
     pub fn update<C: Candle + HasVolume>(&mut self, daily: &C) -> Option<Ohlcv> {
         let ts = daily.timestamp();
         debug_assert!(ts >= self.last_ts, "input stream must be ordered");
         self.last_ts = ts;
-        let local_date = self.tz.to_datetime(ts).date();
-        let week_start = Self::week_start(local_date);
-        match self.current_week_start {
-            Some(current) if current == week_start => {
-                self.candle
-                    .as_mut()
-                    .expect("a keyed week always holds a candle")
-                    .merge(daily);
+        match &mut self.candle {
+            Some(cur) if ts < cur.end() => {
+                cur.merge(daily);
                 None
             }
             _ => {
-                self.current_week_start = Some(week_start);
-                self.candle.replace(Ohlcv::seed(daily.timestamp(), daily))
+                let end = self.week_end(ts);
+                self.candle.replace(Ohlcv::seed(ts..end, daily))
             }
         }
     }
@@ -601,14 +592,31 @@ mod tests {
         let friday = at((2025, 6, 13), (18, 0, 0), "2", 1);
 
         assert!(week.update(&sunday).is_none());
-        assert_eq!(week.current_week_start(), Some(date(2025, 6, 8)));
         assert!(week.update(&friday).is_none());
-        assert_eq!(week.current_week_start(), Some(date(2025, 6, 8)));
 
         let next_sunday = at((2025, 6, 15), (18, 0, 0), "3", 1);
         let completed = week.update(&next_sunday).expect("new week");
         assert_eq!(completed.open(), p("1"));
         assert_eq!(completed.close(), p("2"));
+        assert_eq!(completed.timestamp(), sunday.timestamp());
+    }
+
+    /// Days that open at midnight, as on a market that never closes: Saturday's is the week's
+    /// last, Sunday's opens the next. The clocks go forward within the second week.
+    #[test]
+    fn a_week_ends_at_the_next_sundays_midnight() {
+        let mut week = WeekAggregator::new(eastern());
+        let midnight = |date| at(date, (0, 0, 0), "1", 1);
+
+        assert!(week.update(&midnight((2025, 3, 7))).is_none());
+        assert!(week.update(&midnight((2025, 3, 8))).is_none());
+        let sunday = midnight((2025, 3, 9));
+        let first = week.update(&sunday).expect("new week");
+        assert_eq!(first.end(), sunday.timestamp());
+        assert_eq!(
+            week.candle().unwrap().end(),
+            midnight((2025, 3, 16)).timestamp()
+        );
     }
 
     mod preserve_behavior {
