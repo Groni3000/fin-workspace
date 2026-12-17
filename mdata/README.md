@@ -41,12 +41,6 @@ instrument a record's name stands for. Each source names instruments its own way
 asks the naming, and the rest of the system sees only `Instrument`s. `instrid`'s
 `SymbolTable` implements it.
 
-`formats` holds parsers for vendor files. `formats::frd::parse_line` reads one line of an
-FRD one-minute file into an `Ohlcv`. With the `frd-chain` feature, `formats::frd::ChainReader`
-reads a futures chain's FRD files (one per contract) as one stream of `Tagged<Ohlcv>`, the
-files named by an `MdSymbols`; `FrdSymbols` is FRD's own naming, `<root>_<month code><yy>`
-with the product's root given (`6B` for the British pound, whose base is `GBP`).
-
 ## Example
 
 ```rust
