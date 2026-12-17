@@ -1,13 +1,15 @@
 //! Candles of a longer interval built out of shorter records: fixed intervals
 //! ([`CandleAggregator`]), trading sessions ([`SessionAggregator`]) and weeks ([`WeekAggregator`]).
 
+use std::ops::Range;
+
 use jiff::{
     SignedDuration, Timestamp, ToSpan,
     civil::{Date, DateTime, Time},
     tz::{AmbiguousOffset, TimeZone},
 };
 
-use crate::{Candle, HasTimestamp, HasVolume, Ohlcv};
+use crate::{Candle, HasEnd, HasVolume, Ohlcv};
 
 /// `time` on `date` in `tz`. A repeated time (DST ends) is the earlier one. A skipped time (DST
 /// starts) counts from the start of the day: the day's first instant plus `time` since midnight.
@@ -30,6 +32,7 @@ fn local_to_utc(tz: &TimeZone, date: Date, time: Time) -> Timestamp {
 
 /// Fixed-interval OHLCV aggregation. The grid restarts at `bucket_origin` local time each day
 /// (local midnight when unset), so a bucket always opens exactly at the origin regardless of DST.
+/// A bar ends an interval after it starts, or at the next origin if that comes first.
 #[derive(Debug)]
 pub struct CandleAggregator {
     interval: i64,
@@ -64,14 +67,14 @@ impl CandleAggregator {
         self.candle.take()
     }
 
-    /// The most recent occurrence of `origin` at or before `ts`. No timezone lookup while `ts`
+    /// The last `origin` at or before `ts`, and the next one. No timezone lookup while `ts`
     /// stays inside the cached window.
-    fn anchor(&mut self, ts: Timestamp) -> Timestamp {
+    fn day(&mut self, ts: Timestamp) -> (Timestamp, Timestamp) {
         if let Some((start, end)) = self.window
             && ts >= start
             && ts < end
         {
-            return start;
+            return (start, end);
         }
         let date = self.tz.to_datetime(ts).date();
         let today = local_to_utc(&self.tz, date, self.origin);
@@ -84,15 +87,16 @@ impl CandleAggregator {
         };
         self.window = Some((start, end));
 
-        start
+        (start, end)
     }
 
-    fn bucket_start(&mut self, ts: Timestamp) -> Timestamp {
-        let anchor = self.anchor(ts);
-        // `anchor <= ts` by construction, so plain flooring is enough.
-        let floored = ts.duration_since(anchor).as_secs() / self.interval * self.interval;
-
-        anchor + SignedDuration::from_secs(floored)
+    fn bucket(&mut self, ts: Timestamp) -> Range<Timestamp> {
+        let (origin, next_origin) = self.day(ts);
+        // `origin <= ts` by construction, so plain flooring is enough.
+        let floored = ts.duration_since(origin).as_secs() / self.interval * self.interval;
+        let start = origin + SignedDuration::from_secs(floored);
+        let end = start + SignedDuration::from_secs(self.interval);
+        start..end.min(next_origin)
     }
 
     /// Updates the aggregator with a new candle, returning the aggregated bar if it completes a bucket.
@@ -100,13 +104,15 @@ impl CandleAggregator {
         let ts = c.timestamp();
         debug_assert!(ts >= self.last_ts, "input stream must be ordered");
         self.last_ts = ts;
-        let bucket = self.bucket_start(ts);
         match &mut self.candle {
-            Some(cur) if cur.timestamp() == bucket => {
+            Some(cur) if ts < cur.end() => {
                 cur.merge(c);
                 None
             }
-            _ => self.candle.replace(Ohlcv::seed(bucket, c)),
+            _ => {
+                let bucket = self.bucket(ts);
+                self.candle.replace(Ohlcv::seed(bucket, c))
+            }
         }
     }
 
@@ -295,6 +301,7 @@ impl WeekAggregator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HasTimestamp;
     use jiff::civil::{date, datetime, time};
     use tradeprim::{price::Price, volume::Volume};
 
@@ -314,9 +321,10 @@ mod tests {
         ohlc(ts, price, price, price, price, volume)
     }
 
+    /// A one-minute candle.
     fn ohlc(ts: Timestamp, open: &str, high: &str, low: &str, close: &str, volume: u64) -> Ohlcv {
         Ohlcv::new(
-            ts,
+            ts..ts + SignedDuration::from_mins(1),
             p(open),
             p(high),
             p(low),
@@ -480,6 +488,37 @@ mod tests {
                 "{date:?}"
             );
         }
+    }
+
+    /// The clocks go forward on 2008-03-09, so the day has 23 hours: fifteen 90-minute bars and a
+    /// last one of 30 minutes. The record at midnight opens the next day's first bar. All times
+    /// are New York's.
+    #[test]
+    fn a_bar_ends_with_its_interval_or_at_the_next_origin() {
+        let mut agg = CandleAggregator::new(SignedDuration::from_mins(90), None, eastern());
+        let local = |ts, format| eastern().to_datetime(ts).strftime(format).to_string();
+        let mut bars = Vec::new();
+        for (date, time) in [
+            ((2008, 3, 9), (22, 15, 0)),
+            ((2008, 3, 9), (23, 45, 0)),
+            ((2008, 3, 10), (0, 0, 0)),
+        ] {
+            agg.update(&at(date, time, "1", 1));
+            let bar = agg.candle().unwrap();
+            bars.push(format!(
+                "{} -> {}",
+                local(bar.timestamp(), "%Y-%m-%d %H:%M"),
+                local(bar.end(), "%H:%M")
+            ));
+        }
+        assert_eq!(
+            bars,
+            [
+                "2008-03-09 22:00 -> 23:30",
+                "2008-03-09 23:30 -> 00:00",
+                "2008-03-10 00:00 -> 01:30",
+            ]
+        );
     }
 
     /// A record earlier in the day than the origin belongs to the previous day's anchor.
