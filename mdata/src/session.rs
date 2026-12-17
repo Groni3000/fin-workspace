@@ -144,11 +144,11 @@ impl Session {
 
     /// The trading day `at` belongs to: the day its session closes on.
     pub fn trade_date(&self, at: Timestamp) -> Date {
-        let local = self.tz.to_datetime(at);
-        let opened = if local.time() >= self.open {
-            local.date()
+        let date = self.tz.to_datetime(at).date();
+        let opened = if at >= self.local(date, self.open) {
+            date
         } else {
-            yesterday(local.date())
+            yesterday(date)
         };
         if self.crosses_midnight() {
             tomorrow(opened)
@@ -164,18 +164,17 @@ impl Session {
 
     /// Why `at` is outside the session; `None` if it is in.
     pub fn outside(&self, at: Timestamp) -> Option<Outside> {
-        let trades = self.days[self.trade_date(at).weekday().to_monday_zero_offset() as usize];
-        if !trades {
+        let date = self.trade_date(at);
+        if !self.days[date.weekday().to_monday_zero_offset() as usize] {
             return Some(Outside::NoTrading);
         }
-        let offset = self.offset(self.tz.to_datetime(at).time());
-        if offset >= self.length() {
+        if at >= self.close_of(date) {
             return Some(Outside::Closed);
         }
         if self
             .breaks
             .iter()
-            .any(|(start, end)| self.offset(*start) <= offset && offset < self.offset(*end))
+            .any(|(start, end)| self.within(date, *start) <= at && at < self.within(date, *end))
         {
             return Some(Outside::Break);
         }
@@ -188,11 +187,11 @@ impl Session {
         if !self.contains(at) {
             return None;
         }
-        let offset = self.offset(self.tz.to_datetime(at).time());
+        let date = self.trade_date(at);
         Some(
             self.breaks
                 .iter()
-                .filter(|(start, _)| self.offset(*start) <= offset)
+                .filter(|(start, _)| self.within(date, *start) <= at)
                 .count(),
         )
     }
@@ -200,36 +199,23 @@ impl Session {
     /// When the span `at` is in ends: at the next break, or the close. In a break, when the
     /// span after it ends; after the close, the close.
     pub fn span_end(&self, at: Timestamp) -> Timestamp {
-        let offset = self.offset(self.tz.to_datetime(at).time());
-        let end = self
-            .breaks
-            .iter()
-            .map(|(start, _)| *start)
-            .find(|start| self.offset(*start) > offset)
-            .unwrap_or(self.close);
         let date = self.trade_date(at);
-        let day = if self.crosses_midnight() && end >= self.open {
-            yesterday(date)
-        } else {
-            date
-        };
-        self.local(day, end)
+        self.breaks
+            .iter()
+            .map(|(start, _)| self.within(date, *start))
+            .find(|start| *start > at)
+            .unwrap_or_else(|| self.close_of(date))
     }
 
     /// When trading day `date` opens: the open on the day before it if the session crosses
     /// midnight, on `date` otherwise.
     pub fn open_of(&self, date: Date) -> Timestamp {
-        let day = if self.crosses_midnight() {
-            yesterday(date)
-        } else {
-            date
-        };
-        self.local(day, self.open)
+        self.within(date, self.open)
     }
 
     /// When trading day `date` closes.
     pub fn close_of(&self, date: Date) -> Timestamp {
-        self.local(date, self.close)
+        self.within(date, self.close)
     }
 
     /// `time` on `date` in the session's time zone.
@@ -238,6 +224,16 @@ impl Session {
             .to_ambiguous_timestamp(date.to_datetime(time))
             .compatible()
             .expect("a date's local time is in range")
+    }
+
+    /// When it is `time` within trading day `date`'s session.
+    fn within(&self, date: Date, time: Time) -> Timestamp {
+        let day = if self.crosses_midnight() && time >= self.open {
+            yesterday(date)
+        } else {
+            date
+        };
+        self.local(day, time)
     }
 
     fn crosses_midnight(&self) -> bool {
@@ -392,6 +388,7 @@ mod tests {
         let ends = [
             ((2026, 12, 14, 19, 0), (2026, 12, 15, 7, 45)),
             ((2026, 12, 15, 2, 0), (2026, 12, 15, 7, 45)),
+            ((2026, 12, 15, 7, 45), (2026, 12, 15, 13, 20)),
             ((2026, 12, 15, 8, 0), (2026, 12, 15, 13, 20)),
             ((2026, 12, 15, 9, 0), (2026, 12, 15, 13, 20)),
             ((2026, 12, 15, 14, 0), (2026, 12, 15, 13, 20)),
@@ -456,6 +453,26 @@ mod tests {
             es.local(date(2026, 11, 1), time(1, 30, 0, 0)).to_string(),
             "2026-11-01T06:30:00Z"
         );
+    }
+
+    /// Chicago has 01:00 to 02:00 twice on 2026-11-01. A session that closes at 01:30 closes at
+    /// the first one, and one that opens then is open from the first one on.
+    #[test]
+    fn a_repeated_hour_does_not_reopen_or_close_a_session() {
+        let first = |minute| ct(2026, 11, 1, 1, minute);
+        let again = |minute| first(minute) + SignedDuration::from_hours(1);
+        let every_day = [WEEKDAYS.as_slice(), &[Weekday::Saturday, Weekday::Sunday]].concat();
+        let hours = |open, close| Session::new(chicago(), open, close, &every_day).unwrap();
+
+        let closing = hours(time(20, 0, 0, 0), time(1, 30, 0, 0));
+        assert_eq!(seen(&closing, first(29)), "2026-11-01 in");
+        assert_eq!(seen(&closing, first(30)), "2026-11-01 Closed");
+        assert_eq!(seen(&closing, again(10)), "2026-11-01 Closed");
+
+        let opening = hours(time(1, 30, 0, 0), time(13, 0, 0, 0));
+        assert_eq!(seen(&opening, first(29)), "2026-10-31 Closed");
+        assert_eq!(seen(&opening, first(30)), "2026-11-01 in");
+        assert_eq!(seen(&opening, again(10)), "2026-11-01 in");
     }
 
     #[test]
