@@ -54,6 +54,13 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --exclude lab --exclude binance-example --all-targets --all-features -- -D warnings
 
+      # The only check that fails on a broken doc link.
+      - name: Docs
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --exclude lab --exclude binance-example --no-deps --all-features
+
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -83,6 +90,10 @@ jobs:
         run: cargo test -p binance-example --all-targets
       - name: Clippy
         run: cargo clippy -p binance-example --all-targets -- -D warnings
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p binance-example --no-deps
 
   coverage:
     runs-on: ubuntu-latest
