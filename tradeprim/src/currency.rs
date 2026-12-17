@@ -1,8 +1,8 @@
+use foldhash::{HashMap, HashMapExt};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "serde")]
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use std::fmt::Display;

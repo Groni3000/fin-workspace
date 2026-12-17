@@ -8,6 +8,7 @@ edition = "2024"
 bench = false
 
 [dependencies]
+foldhash = "0.2.0"
 serde = { version = "1.0", optional = true, default-features = false, features = ["derive"] }
 
 

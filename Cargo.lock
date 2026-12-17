@@ -1472,7 +1472,9 @@ dependencies = [
 name = "instrid"
 version = "0.3.0-rc.3"
 dependencies = [
+ "criterion",
  "csv",
+ "foldhash",
  "jiff 1.0.1",
  "proptest",
  "serde",
@@ -3405,6 +3407,7 @@ version = "0.3.0-rc.3"
 dependencies = [
  "criterion",
  "csv",
+ "foldhash",
  "proptest",
  "serde",
  "serde_json",
