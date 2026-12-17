@@ -146,6 +146,7 @@ fn describe(event: &Event<Record>, orders: &[Order<New>]) -> String {
             let reason = match reason {
                 RejectReason::UnsupportedOrderType(_) => "unsupported order type",
                 RejectReason::DuplicateOrderId => "duplicate order id",
+                RejectReason::OutOfTradingHours => "out of trading hours",
                 RejectReason::Venue(text) => text,
             };
             format!("reject {} {reason}", name(*id))

@@ -68,6 +68,8 @@ fn every_kind() -> Vec<Kind<u8>> {
         Kind::FeedError(Box::new(Broken)),
         Kind::Timer(Timer::Strategy(3)),
         Kind::Timer(Timer::Backoff(spy())),
+        Kind::MarketClosed(spy()),
+        Kind::MarketOpen(spy()),
         Kind::Held(spy(), Holding::new(Position::Long(two), price)),
     ]
 }
@@ -142,6 +144,14 @@ impl Traded<u8> for Heard {
         self.heard.push(format!("feed error {err}"));
     }
 
+    fn on_market_closed(&mut self, instrument: &Instrument, _pf: &Portfolio, _timers: &mut Timers) {
+        self.heard.push(format!("{instrument} closed"));
+    }
+
+    fn on_market_open(&mut self, instrument: &Instrument, _pf: &Portfolio, _timers: &mut Timers) {
+        self.heard.push(format!("{instrument} open"));
+    }
+
     fn on_timer(&mut self, key: u32, _pf: &Portfolio, _timers: &mut Timers) {
         self.heard.push(format!("timer {key}"));
     }
@@ -181,6 +191,8 @@ fn each_event_reaches_its_own_handler_and_the_oms_timers_none() {
             "expired",
             "feed error broken",
             "timer 3",
+            "Stock:Equity|SPY/Currency|USD@ARCX(USD) closed",
+            "Stock:Equity|SPY/Currency|USD@ARCX(USD) open",
         ]
     );
 }
@@ -200,6 +212,8 @@ fn run_live_held_reaches_on_held_and_the_rest_on_event() {
             "expired",
             "feed error broken",
             "timer 3",
+            "Stock:Equity|SPY/Currency|USD@ARCX(USD) closed",
+            "Stock:Equity|SPY/Currency|USD@ARCX(USD) open",
             "held 2 at 500",
         ]
     );
@@ -257,7 +271,7 @@ impl Traded<u8> for Whole {
 fn a_strategy_writing_on_event_gets_every_event_there() {
     let mut strategy = Whole::default();
     hear(&mut strategy, every_kind());
-    assert_eq!(strategy.events, 10);
+    assert_eq!(strategy.events, 12);
 }
 
 /// The lines logged while `f` runs, as `LEVEL message field=value ...`.

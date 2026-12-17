@@ -375,18 +375,23 @@ fn a_venue_reject_for_an_unknown_order_is_ignored() {
 /// Simulated executor invariant only
 #[test]
 fn a_venue_rejected_pending_order_never_works() {
-    let mut exec = executor();
-    let mut heap = BinaryHeap::<Reverse<_>>::new();
-    let mut seq = 0;
-    let order = order(spy(), Side::Buy, stop("104"));
-    let id = order.order_id();
-    exec.push::<Record>(order, 0, &mut Scheduler::new(&mut heap, &mut seq));
+    for reason in [
+        RejectReason::Venue("rejected".to_string()),
+        RejectReason::OutOfTradingHours,
+    ] {
+        let mut exec = executor();
+        let mut heap = BinaryHeap::<Reverse<_>>::new();
+        let mut seq = 0;
+        let order = order(spy(), Side::Buy, stop("104"));
+        let id = order.order_id();
+        exec.push::<Record>(order, 0, &mut Scheduler::new(&mut heap, &mut seq));
 
-    exec.on_reject(&id, &RejectReason::Venue("rejected".to_string()));
-    exec.on_ack(&id);
+        exec.on_reject(&id, &reason);
+        exec.on_ack(&id);
 
-    assert!(exec.pending_orders().is_empty());
-    assert!(exec.working_orders().is_empty());
+        assert!(exec.pending_orders().is_empty());
+        assert!(exec.working_orders().is_empty());
+    }
 }
 
 /// The reject of a duplicate names the original order's id: the original stays pending.

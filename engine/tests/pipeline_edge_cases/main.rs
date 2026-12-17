@@ -4,6 +4,7 @@
 
 mod common;
 
+mod closed_market;
 mod held;
 
 mod market_executor;

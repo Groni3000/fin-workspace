@@ -207,6 +207,8 @@ impl<S: Traded<Record>> Traded<Record> for Printed<S> {
             Kind::FeedError(error) => format!("feed error: {error}"),
             Kind::Timer(timer) => format!("timer {timer:?}, held {held}, want {want}"),
             Kind::Held(..) => format!("Binance says held {held}, want {want}"),
+            Kind::MarketClosed(_) => format!("market closed, held {held}, want {want}"),
+            Kind::MarketOpen(_) => format!("market open, held {held}, want {want}"),
         };
         let at = Timestamp::from_nanosecond(event.ts().into())
             .expect("i64 nanoseconds are in range")

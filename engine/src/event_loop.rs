@@ -18,7 +18,7 @@ use crate::{
 ///
 /// 1. `clock` is set to the event's time, so log lines carry it.
 /// 2. An executor's event goes to the OMS first, so `pf` already holds a fill when... (what
-///    the venue says we hold goes to `pf` as is)
+///    the venue says we hold goes to `pf` as is; a market closing or opening goes to the OMS)
 /// 3. ...the strategy sees the event and updates what it wants. The timers it asks for go to
 ///    `queue`. The OMS's own timers (the wait after a reject) go to the OMS only.
 /// 4. The OMS closes the gap between what the strategy wants and what's held or working,
@@ -56,6 +56,8 @@ where
             Kind::FeedError(err) => tracing::warn!(error = %err, "feed error"),
             Kind::Timer(Timer::Backoff(instrument)) => oms.on_backoff_over(instrument),
             Kind::Held(instrument, held) => pf.set_holding(*instrument, *held),
+            Kind::MarketClosed(instrument) => oms.on_market_closed(instrument),
+            Kind::MarketOpen(instrument) => oms.on_market_open(instrument),
             Kind::MarketData(_) | Kind::Timer(Timer::Strategy(_)) => {}
         }
         // The OMS's own timers are none of the strategy's business.

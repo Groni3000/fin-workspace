@@ -328,6 +328,8 @@ pub fn event_line(event: &Event<Record>, pf: &Portfolio) -> String {
         Kind::Exec(ExecEvent::CancelResponse(_, true)) => "cancelled".to_string(),
         Kind::Exec(ExecEvent::CancelResponse(_, false)) => "cancel refused".to_string(),
         Kind::Exec(ExecEvent::Reject(..)) => "reject".to_string(),
+        Kind::MarketClosed(_) => "market closed".to_string(),
+        Kind::MarketOpen(_) => "market open".to_string(),
         other => format!("{other:?}"),
     }
 }

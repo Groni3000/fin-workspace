@@ -178,6 +178,9 @@ impl<E: EndOfTrading> Strategy<E> {
             Kind::Held(..) => {
                 // Only a live queue sends it; this strategy runs in backtests.
             }
+            Kind::MarketClosed(_) | Kind::MarketOpen(_) => {
+                // This strategy's queue knows no trading hours.
+            }
         }
     }
 

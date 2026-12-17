@@ -61,6 +61,8 @@ pub trait Traded<R> {
             Kind::FeedError(error) => self.on_feed_error(error.as_ref(), pf, timers),
             Kind::Timer(Timer::Strategy(key)) => self.on_timer(*key, pf, timers),
             Kind::Timer(Timer::Backoff(_)) => {}
+            Kind::MarketClosed(instrument) => self.on_market_closed(instrument, pf, timers),
+            Kind::MarketOpen(instrument) => self.on_market_open(instrument, pf, timers),
             Kind::Held(instrument, holding) => panic!(
                 "the venue holds {holding} of {instrument}, but only a strategy run as `Live` \
                  hears it"
@@ -126,6 +128,19 @@ pub trait Traded<R> {
     fn on_feed_error(&mut self, err: &(dyn Error + Send), _pf: &Portfolio, _timers: &mut Timers) {
         tracing::error!(feed_error = ?err, "FeedError");
     }
+
+    /// Does nothing: the OMS holds new orders by itself, so a strategy can go on saying what it
+    /// wants.
+    fn on_market_closed(
+        &mut self,
+        _instrument: &Instrument,
+        _pf: &Portfolio,
+        _timers: &mut Timers,
+    ) {
+    }
+
+    /// Does nothing: what is still wanted goes out by itself.
+    fn on_market_open(&mut self, _instrument: &Instrument, _pf: &Portfolio, _timers: &mut Timers) {}
 
     /// Timer `key`, started through `timers`, came due.
     ///

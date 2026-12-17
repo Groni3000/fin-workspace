@@ -31,6 +31,8 @@ pub struct Oms {
     backoff: HashMap<Instrument, Backoff>,
     /// Timers to start at the next reconcile, in the order of the rejects.
     to_start: Vec<(Instrument, Duration)>,
+    /// Instruments whose market is closed.
+    closed: HashSet<Instrument>,
 }
 
 /// An instrument's rejects in a row.
@@ -56,6 +58,7 @@ impl Oms {
             pending_cancels,
             backoff: HashMap::default(),
             to_start: Vec::new(),
+            closed: HashSet::default(),
         }
     }
 
@@ -146,6 +149,24 @@ impl Oms {
         }
     }
 
+    /// No new order for `instrument` until [`on_market_open`](Self::on_market_open). Cancels
+    /// still go out, and orders already sent stay as they are.
+    ///
+    /// Every market is open until said otherwise.
+    pub fn on_market_closed(&mut self, instrument: &Instrument) {
+        if self.closed.insert(*instrument) {
+            tracing::info!(target: EXEC_TARGET, %instrument, "market closed: no new orders");
+        }
+    }
+
+    /// Orders for `instrument` may go out again: at the next reconcile, if they are still
+    /// wanted then.
+    pub fn on_market_open(&mut self, instrument: &Instrument) {
+        if self.closed.remove(instrument) {
+            tracing::info!(target: EXEC_TARGET, %instrument, "market open: orders may go out");
+        }
+    }
+
     /// An order for `instrument` went through: the next reject waits [`BACKOFF_FIRST`] again,
     /// and is the first in a row.
     fn went_through(&mut self, instrument: Instrument) {
@@ -155,11 +176,13 @@ impl Oms {
         }
     }
 
-    /// Waiting after a reject: no new order goes out.
+    /// Waiting after a reject, or for the market to open: no new order goes out.
     fn waiting(&self, instrument: &Instrument) -> bool {
-        self.backoff
-            .get(instrument)
-            .is_some_and(|backoff| backoff.waiting)
+        self.closed.contains(instrument)
+            || self
+                .backoff
+                .get(instrument)
+                .is_some_and(|backoff| backoff.waiting)
     }
 
     /// remove from unacked and insert into working, converting state to `Working`

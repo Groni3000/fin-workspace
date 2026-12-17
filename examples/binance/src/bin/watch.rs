@@ -117,6 +117,8 @@ impl Traded<Tagged<Ohlcv>> for Watcher {
             Kind::Exec(e) => println!("{at}  {e:?}  ({after})"),
             Kind::Timer(t) => println!("{at}  timer {t:?}  ({after})"),
             Kind::Held(i, p) => println!("{at}  held {p} {i}  ({after})"),
+            Kind::MarketClosed(i) => println!("{at}  market closed {i}  ({after})"),
+            Kind::MarketOpen(i) => println!("{at}  market open {i}  ({after})"),
         }
     }
 

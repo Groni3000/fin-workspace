@@ -112,6 +112,18 @@ pub enum Kind<R> {
     /// portfolio takes the position as is. A queue sends it as it switches from the simulator
     /// to the venue, so what the simulator filled is not taken for what we hold.
     Held(Instrument, Holding),
+    /// The instrument's market is closed: the OMS sends no new order for it until
+    /// [`MarketOpen`](Self::MarketOpen). Nothing here knows any trading hours: a queue that
+    /// does sends both, and one that doesn't sends neither.
+    ///
+    /// Send it before the last candle of a session, so that what the strategy decides on that
+    /// candle isn't sent into a closed market.
+    MarketClosed(Instrument),
+    /// Orders for the instrument may go out again.
+    ///
+    /// Send it after the first candle of a session, so that the strategy has seen that candle
+    /// before an order it wanted at the close goes out. If it no longer wants it, nothing does.
+    MarketOpen(Instrument),
     // Operator(Command),
 }
 

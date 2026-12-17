@@ -263,7 +263,7 @@ impl MarketStopLimitExecutor {
             // Never added to pending. For a duplicate, the pending id is the original order,
             // which must keep working.
             RejectReason::UnsupportedOrderType(_) | RejectReason::DuplicateOrderId => {}
-            RejectReason::Venue(_) => {
+            RejectReason::OutOfTradingHours | RejectReason::Venue(_) => {
                 self.pending_orders.remove(order_id);
             }
         }
@@ -291,7 +291,11 @@ impl Executor for MarketStopLimitExecutor {
                 ExecEvent::CancelResponse(order_id, ok) => self.on_cancel(order_id, ok),
                 ExecEvent::Expired(_instrument, order_id) => self.on_expire(order_id),
             },
-            Kind::FeedError(_) | Kind::Timer(_) | Kind::Held(..) => {}
+            Kind::FeedError(_)
+            | Kind::Timer(_)
+            | Kind::Held(..)
+            | Kind::MarketClosed(_)
+            | Kind::MarketOpen(_) => {}
         }
     }
     fn on_request<M>(

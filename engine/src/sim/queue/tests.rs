@@ -91,6 +91,8 @@ fn label<R>(event: &Event<R>) -> &'static str {
         Kind::Exec(ExecEvent::Expired(_, _)) => "expired",
         Kind::Timer(_) => "timer",
         Kind::Held(..) => "held",
+        Kind::MarketClosed(_) => "market closed",
+        Kind::MarketOpen(_) => "market open",
     }
 }
 

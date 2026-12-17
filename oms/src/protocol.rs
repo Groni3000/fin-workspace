@@ -42,6 +42,11 @@ impl ExecEvent {
 pub enum RejectReason {
     UnsupportedOrderType(OrderType),
     DuplicateOrderId,
+    /// The venue takes no orders for the instrument now: the session is over, a break, a
+    /// holiday. The OMS waits and tries again as after any reject; whoever knows when the
+    /// venue will take orders again can have it wait for that
+    /// ([`Oms::on_market_closed`](crate::manager::Oms::on_market_closed)).
+    OutOfTradingHours,
     /// Free text for a live trading.
     Venue(String),
 }
@@ -53,6 +58,7 @@ impl Display for RejectReason {
                 write!(f, "unsupported order type {order_type:?}")
             }
             Self::DuplicateOrderId => write!(f, "duplicate order id"),
+            Self::OutOfTradingHours => write!(f, "out of trading hours"),
             Self::Venue(text) => write!(f, "{text}"),
         }
     }
