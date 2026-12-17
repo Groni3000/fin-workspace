@@ -19,7 +19,7 @@ proptest = "1.11.0"
 serde_json = { version = "1" }
 # Test-only oracle for calendar arithmetic: `days_in_month` and the instrument
 # constructors are property-checked against jiff. Deliberately NOT a runtime
-# dependency — `instrid` stays free of third-party deps.
+# dependency: `instrid` stays light (foldhash has no dependencies of its own).
 jiff = { version = "1.0", default-features = false }
 # Benchmarks, `cargo bench -p instrid`. Without its defaults: no charts and no rayon.
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
