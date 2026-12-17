@@ -20,10 +20,7 @@ use tradeprim::decimal::ParseDecimalError;
 /// A candle as the stream reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Kline {
-    /// Starts at the candle's open time.
     pub candle: Tagged<Ohlcv>,
-    /// The candle's last millisecond (`T`).
-    pub close_time: Timestamp,
     /// When Binance sent the message (`E`).
     pub event_time: Timestamp,
     /// `false` while the candle is still open. 1-second candles only arrive closed.
@@ -95,8 +92,9 @@ struct Event {
 #[derive(Deserialize)]
 struct RawKline {
     t: i64,
+    /// The candle's last millisecond, not the one after it.
     #[serde(rename = "T")]
-    close_time: i64,
+    last_millis: i64,
     s: String,
     o: String,
     h: String,
@@ -127,7 +125,7 @@ fn kline(event: Event, symbols: &impl MdSymbols) -> Result<Kline, ParseError> {
         .instrument(&k.s)
         .ok_or(ParseError::UnknownSymbol(k.s))?;
     let ohlcv = Ohlcv::new(
-        time("t", k.t)?,
+        time("t", k.t)?..time("T", k.last_millis.saturating_add(1))?,
         decimal("o", &k.o)?,
         decimal("h", &k.h)?,
         decimal("l", &k.l)?,
@@ -136,7 +134,6 @@ fn kline(event: Event, symbols: &impl MdSymbols) -> Result<Kline, ParseError> {
     );
     Ok(Kline {
         candle: Tagged::new(instrument, ohlcv),
-        close_time: time("T", k.close_time)?,
         event_time: time("E", event.event_time)?,
         closed: k.x,
     })
@@ -160,7 +157,7 @@ fn time(field: &'static str, millis: i64) -> Result<Timestamp, ParseError> {
 #[cfg(test)]
 mod tests {
     use crate::instruments;
-    use mdata::{Candle, HasInstrument, HasTimestamp, HasVolume};
+    use mdata::{Candle, HasEnd, HasInstrument, HasTimestamp, HasVolume};
 
     use tradeprim::price::Price;
 
@@ -201,7 +198,7 @@ mod tests {
             )
         );
         assert_eq!(c.volume().to_string(), "0.19257");
-        assert_eq!(k.close_time.to_string(), "2026-11-26T01:46:05.999Z");
+        assert_eq!(c.end().to_string(), "2026-11-26T01:46:06Z");
         assert_eq!(k.event_time.to_string(), "2026-11-26T01:46:07.024Z");
         assert!(k.closed);
     }

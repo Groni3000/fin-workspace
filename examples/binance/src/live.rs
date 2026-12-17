@@ -25,9 +25,9 @@ use engine::sim::MarketExecutor;
 use engine::timers::Pending;
 use foldhash::{HashMap, HashMapExt};
 use instrid::instruments::Instrument;
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use mdata::ohlcv::Ohlcv;
-use mdata::{HasInstrument, HasLastPrice, HasTimestamp, HasVolume, Tagged};
+use mdata::{HasEnd, HasInstrument, HasLastPrice, HasTimestamp, HasVolume, Tagged};
 use oms::fill::Fill;
 use oms::holding::Holding;
 use oms::protocol::{ExecEvent, Request, RequestSink};
@@ -295,8 +295,7 @@ impl<P: OnFeed> LiveQueue<P> {
         match event {
             FeedEvent::Kline(k) => {
                 self.held.entry(k.candle.instrument()).or_default();
-                let close = k.close_time + SignedDuration::from_millis(1);
-                if let Some(action) = self.liveness.candle(close, Timestamp::now()) {
+                if let Some(action) = self.liveness.candle(k.candle.end(), Timestamp::now()) {
                     self.on_action(action);
                 }
                 if k.candle.volume() == Volume::ZERO {
@@ -619,13 +618,13 @@ mod tests {
 
     /// A 1-second BTCUSDT candle that closed `ago`.
     fn candle(ago: SignedDuration) -> Incoming {
-        let open = Timestamp::now() - ago - SignedDuration::from_secs(1);
+        let end = Timestamp::now() - ago;
+        let span = end - SignedDuration::from_secs(1)..end;
         let price = Price::from_str_unchecked("90000");
-        let ohlcv = Ohlcv::new(open, price, price, price, price, Volume::from_units(1));
+        let ohlcv = Ohlcv::new(span, price, price, price, price, Volume::from_units(1));
         let instrument = instruments::btc_usdt().instrument;
         Incoming::Market(FeedEvent::Kline(Kline {
             candle: Tagged::new(instrument, ohlcv),
-            close_time: open + SignedDuration::from_millis(999),
             event_time: Timestamp::now(),
             closed: true,
         }))

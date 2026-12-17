@@ -2,7 +2,7 @@
 
 use binance_example::instruments;
 use binance_example::kline::{Message, parse};
-use mdata::{Candle, HasTimestamp, HasVolume};
+use mdata::{Candle, HasEnd, HasTimestamp, HasVolume};
 use tradeprim::price::Price;
 use tradeprim::volume::Volume;
 
@@ -37,6 +37,11 @@ fn every_recorded_message_parses() {
         .collect();
     assert_eq!(starts.first(), Some(&1_795_657_566_000));
     assert!(starts.windows(2).all(|w| w[1] - w[0] == 1000), "{starts:?}");
+    assert!(
+        klines
+            .windows(2)
+            .all(|w| w[0].candle.end() == w[1].candle.timestamp())
+    );
 
     let first = &klines[0].candle;
     assert_eq!(first.open(), Price::from_str_unchecked("60731.96"));
