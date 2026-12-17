@@ -2,7 +2,6 @@
 //! and `MarketExecutor`, with nothing on top. No tracing subscriber is set, so the log lines
 //! along the way cost next to nothing; a real run's logging is not measured here.
 
-use std::convert::Infallible;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
@@ -28,7 +27,7 @@ use tradeprim::quantity::Quantity;
 use tradeprim::volume::Volume;
 
 type Record = Tagged<Ohlcv>;
-type Candles<'a> = std::iter::Copied<std::slice::Iter<'a, Result<Record, Infallible>>>;
+type Candles<'a> = std::iter::Copied<std::slice::Iter<'a, Result<Record, !>>>;
 type Queue<'a> = SimQueue<Candles<'a>, MarketExecutor>;
 
 /// About 70 days of a futures contract's one-minute candles.
@@ -46,7 +45,7 @@ fn spy() -> Instrument {
 }
 
 /// One a minute, prices wandering in quarter points around 6850.
-fn candles() -> Vec<Result<Record, Infallible>> {
+fn candles() -> Vec<Result<Record, !>> {
     let quarter = Price::SCALE / 4;
     (0..CANDLES as i64)
         .map(|i| {
@@ -68,7 +67,7 @@ fn candles() -> Vec<Result<Record, Infallible>> {
         .collect()
 }
 
-fn queue(candles: &[Result<Record, Infallible>]) -> Queue<'_> {
+fn queue(candles: &[Result<Record, !>]) -> Queue<'_> {
     SimQueue::new(
         candles.iter().copied(),
         MarketExecutor::new(LATENCY, LATENCY, LATENCY, LATENCY),

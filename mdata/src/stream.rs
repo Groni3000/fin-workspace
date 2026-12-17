@@ -11,21 +11,22 @@ use std::{
 
 use jiff::Timestamp;
 
-use crate::record::{HasLastPrice, HasTimestamp};
+use crate::record::HasTimestamp;
 
 /// A fallible stream of market-data records.
 ///
 /// Blanket-implemented for every `Iterator<Item = Result<R, E>>` whose record
-/// has at least a [`HasLastPrice`] and whose error is an [`Error`].
+/// has at least a [`HasTimestamp`] and whose error is an [`Error`]. What else the records must
+/// say is up to whoever reads them.
 pub trait MarketData: Iterator<Item = Result<Self::Record, Self::Error>> {
-    type Record: Debug + HasLastPrice;
+    type Record: Debug + HasTimestamp;
     type Error;
 }
 
 impl<T, R, E> MarketData for T
 where
     T: Iterator<Item = Result<R, E>>,
-    R: Debug + HasLastPrice,
+    R: Debug + HasTimestamp,
     E: Error,
 {
     type Record = R;

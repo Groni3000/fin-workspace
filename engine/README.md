@@ -9,7 +9,7 @@ order protocol: `ExecEvent`, `Request`, `RejectReason`, `RequestSink`).
 |---|---|
 | `event` | `Event`, `Kind` (market data, an executor's `ExecEvent`, a feed error, or a timer that came due), `EventSource`, and `Scheduled`/`Scheduler` for events due in the future |
 | `event_loop` | `run`: the one loop that drives a `Traded` strategy through a queue (clock, OMS, strategy, reconcile, per event) |
-| `executor` | the `Executor` trait: whatever fills, cancels and rejects orders, simulated or live |
+| `executor` | the `Executor` trait: whatever fills, cancels and rejects orders. It says which records it fills on: the ones in `sim` take candles |
 | `liveness` | `Liveness`: whether a feed is current, behind, quiet or silent, from what arrives and when; `OnFeed`, what to do in each case (trade, simulate, halt, stop), with defaults; `Limits`, set by whoever knows the feed |
 | `merge` | the one rule for merging feed records with scheduled events: `scheduled_first` and `NextRecord` |
 | `sim` | backtest-only pieces: `SimQueue`, `MarketExecutor`, `MarketStopLimitExecutor` |
@@ -29,7 +29,9 @@ In a backtest that source is a `SimQueue`. It merges a market-data stream
 with what a simulated executor schedules: a scheduled event wins a tie with
 market data, and equal-time scheduled events go out in the order they were
 scheduled. The executor sees every event before the caller does, so it can
-fill against each candle.
+fill against each record. Which records those are is up to the executor: the two
+in `sim` fill on candles, and one written for quotes works in the same queue
+(see [`tests/quotes.rs`](./tests/quotes.rs)).
 
 ## Examples
 

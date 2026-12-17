@@ -222,12 +222,8 @@ impl MarketExecutor {
     pub fn on_expire(&mut self, _order_id: &OrderId) {}
 }
 
-impl Executor for MarketExecutor {
-    fn on_event<M: Candle + HasInstrument>(
-        &mut self,
-        event: &Event<M>,
-        scheduler: &mut Scheduler<'_, M>,
-    ) {
+impl<M: Candle + HasInstrument> Executor<M> for MarketExecutor {
+    fn on_event(&mut self, event: &Event<M>, scheduler: &mut Scheduler<'_, M>) {
         match event.kind() {
             Kind::MarketData(md_record) => self.on_record(md_record, event.ts(), scheduler),
             Kind::Exec(exec) => match exec {
@@ -244,12 +240,7 @@ impl Executor for MarketExecutor {
             | Kind::MarketOpen(_) => {}
         }
     }
-    fn on_request<M>(
-        &mut self,
-        timestamp: i64,
-        request: Request,
-        scheduler: &mut Scheduler<'_, M>,
-    ) {
+    fn on_request(&mut self, timestamp: i64, request: Request, scheduler: &mut Scheduler<'_, M>) {
         match request {
             Request::SendOrder(order) => self.push(order, timestamp, scheduler),
             Request::CancelOrder(instrument, order_id) => {

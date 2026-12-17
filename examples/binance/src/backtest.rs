@@ -64,7 +64,7 @@ pub fn run<S: Traded<Record>>(
     strategy: &mut S,
     clock: &SimClock,
 ) -> (Oms, Portfolio) {
-    let md = candles.into_iter().map(Ok::<_, std::convert::Infallible>);
+    let md = candles.into_iter().map(Ok::<_, !>);
     let executor = MarketExecutor::new(LATENCY_NS, LATENCY_NS, LATENCY_NS, LATENCY_NS);
     let mut queue = SimQueue::new(md, executor);
     run_loop(

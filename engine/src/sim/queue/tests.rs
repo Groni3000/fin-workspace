@@ -6,7 +6,7 @@ use instrid::{
     mic::Mic,
 };
 use jiff::{SignedDuration, Timestamp};
-use mdata::{Candle, HasInstrument, Ohlcv, Tagged};
+use mdata::{Ohlcv, Tagged};
 use oms::{
     OrderId,
     order::{New, Order, OrderBuilder},
@@ -52,25 +52,16 @@ impl MockExec {
     }
 }
 
-impl Executor for MockExec {
+impl<M> Executor<M> for MockExec {
     /// Just remember incoming event
-    fn on_event<M: Candle + HasInstrument>(
-        &mut self,
-        event: &Event<M>,
-        _scheduler: &mut Scheduler<'_, M>,
-    ) {
+    fn on_event(&mut self, event: &Event<M>, _scheduler: &mut Scheduler<'_, M>) {
         self.seen.push((event.ts(), label(event)));
     }
 
     /// Ignore every request unless it's `SendOrder`.
     ///
     /// Acks such orders via scheduler.
-    fn on_request<M>(
-        &mut self,
-        timestamp: i64,
-        request: Request,
-        scheduler: &mut Scheduler<'_, M>,
-    ) {
+    fn on_request(&mut self, timestamp: i64, request: Request, scheduler: &mut Scheduler<'_, M>) {
         if let Request::SendOrder(order) = request {
             scheduler.push(
                 timestamp + self.latency,

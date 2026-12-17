@@ -1,6 +1,6 @@
 use std::{cmp::Reverse, collections::BinaryHeap, error::Error, iter::Peekable};
 
-use mdata::{Candle, HasInstrument, HasTimestamp, MarketData};
+use mdata::{HasTimestamp, MarketData};
 use oms::protocol::{Request, RequestSink, Timer};
 
 use crate::{
@@ -13,8 +13,8 @@ use crate::{
 /// Backtest event queue: one market-data stream merged with what a simulated
 /// executor schedules (acks, fills, rejects, ...) and the timers that come due.
 ///
-/// Works over any [`MarketData`] stream whose records are [`Candle`] +
-/// [`HasInstrument`], which is what the simulated executors fill against.
+/// Works over any [`MarketData`] stream whose records the executor fills on: candles for the
+/// executors here, quotes or anything else with a time for one that takes them.
 ///
 /// Ordering rules (the first two are [`scheduled_first`]'s):
 /// - the earliest timestamp goes first;
@@ -77,9 +77,8 @@ fn nanos<T: HasTimestamp>(record: &T) -> i64 {
 impl<MD, E> EventSource for SimQueue<MD, E>
 where
     MD: MarketData,
-    MD::Record: Candle + HasInstrument,
     MD::Error: Error + Send + 'static,
-    E: Executor,
+    E: Executor<MD::Record>,
 {
     type Record = MD::Record;
 
@@ -148,7 +147,7 @@ where
 }
 
 /// A request reaches the executor at the current time; a timer stays here.
-impl<MD: MarketData, E: Executor> RequestSink for SimQueue<MD, E> {
+impl<MD: MarketData, E: Executor<MD::Record>> RequestSink for SimQueue<MD, E> {
     fn submit(&mut self, req: Request) {
         if let Request::StartTimer(timer, after) = req {
             self.start(timer, after);

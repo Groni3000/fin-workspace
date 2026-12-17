@@ -30,21 +30,12 @@ struct RefusesUnackedCancels {
     inner: MarketStopLimitExecutor,
 }
 
-impl Executor for RefusesUnackedCancels {
-    fn on_event<M: Candle + HasInstrument>(
-        &mut self,
-        event: &Event<M>,
-        scheduler: &mut Scheduler<'_, M>,
-    ) {
+impl<M: Candle + HasInstrument> Executor<M> for RefusesUnackedCancels {
+    fn on_event(&mut self, event: &Event<M>, scheduler: &mut Scheduler<'_, M>) {
         self.inner.on_event(event, scheduler);
     }
 
-    fn on_request<M>(
-        &mut self,
-        timestamp: i64,
-        request: Request,
-        scheduler: &mut Scheduler<'_, M>,
-    ) {
+    fn on_request(&mut self, timestamp: i64, request: Request, scheduler: &mut Scheduler<'_, M>) {
         match request {
             Request::CancelOrder(_, id) if self.inner.pending_orders().contains_key(&id) => {
                 scheduler.push(

@@ -27,21 +27,12 @@ struct RefusesFirst {
     left: usize,
 }
 
-impl Executor for RefusesFirst {
-    fn on_event<M: Candle + HasInstrument>(
-        &mut self,
-        event: &Event<M>,
-        scheduler: &mut Scheduler<'_, M>,
-    ) {
+impl<M: Candle + HasInstrument> Executor<M> for RefusesFirst {
+    fn on_event(&mut self, event: &Event<M>, scheduler: &mut Scheduler<'_, M>) {
         self.inner.on_event(event, scheduler);
     }
 
-    fn on_request<M>(
-        &mut self,
-        timestamp: i64,
-        request: Request,
-        scheduler: &mut Scheduler<'_, M>,
-    ) {
+    fn on_request(&mut self, timestamp: i64, request: Request, scheduler: &mut Scheduler<'_, M>) {
         match request {
             Request::SendOrder(order) if self.left > 0 => {
                 self.left -= 1;
