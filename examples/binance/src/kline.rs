@@ -42,7 +42,7 @@ pub enum ParseError {
     Json(serde_json::Error),
     /// Neither a candle nor a reply.
     Unexpected,
-    /// The symbol isn't in [`instruments`].
+    /// The naming given to [`parse`] has no instrument for the symbol.
     UnknownSymbol(String),
     Decimal {
         field: &'static str,
