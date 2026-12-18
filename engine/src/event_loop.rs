@@ -1,5 +1,6 @@
 //! The event loop: one function that drives a strategy through a queue.
 
+use mdata::{HasEnd, HasTimestamp};
 use oms::{
     manager::Oms,
     portfolio::Portfolio,
@@ -16,7 +17,8 @@ use crate::{
 /// Runs `strategy` over every event of `queue`, until the queue is empty or the strategy is
 /// [done](Traded::done). For each event:
 ///
-/// 1. `clock` is set to the event's time, so log lines carry it.
+/// 1. `clock` is set to the event's time, and to a market-data record's span, so log lines
+///    carry them.
 /// 2. An executor's event goes to the OMS first, so `pf` already holds a fill when... (what
 ///    the venue says we hold goes to `pf` as is; a market closing or opening goes to the OMS)
 /// 3. ...the strategy sees the event and updates what it wants. The timers it asks for go to
@@ -41,6 +43,7 @@ pub fn run<Q, S, R>(
 ) -> (Oms, Portfolio)
 where
     Q: EventSource,
+    Q::Record: HasEnd,
     S: Traded<Q::Record>,
     R: Rms,
 {
@@ -50,6 +53,9 @@ where
             break;
         };
         clock.set(event.ts());
+        if let Kind::MarketData(md) = event.kind() {
+            clock.set_md(md.timestamp()..md.end());
+        }
 
         match event.kind() {
             Kind::Exec(exec) => oms.on_exec(exec, &mut pf),
@@ -72,3 +78,6 @@ where
     }
     (oms, pf)
 }
+
+#[cfg(test)]
+mod tests;

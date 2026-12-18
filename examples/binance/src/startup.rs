@@ -88,7 +88,7 @@ pub fn startup(
             Some(notifier)
         }
     };
-    let clock = SimClock::new();
+    let clock = SimClock::wall();
     telemetry::init_with(clock.clone(), LOGS, &prefix, notifier)?;
     crate::log_panics();
     if let Some(flush) = notified.get() {

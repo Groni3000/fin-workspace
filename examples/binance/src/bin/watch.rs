@@ -56,7 +56,7 @@ fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let profile = Profile::load(Path::new(PROFILES), &name)?;
     let env = profile.env;
 
-    let clock = SimClock::new();
+    let clock = SimClock::wall();
     telemetry::init(clock.clone(), LOGS, &format!("watch-{name}"))?;
     println!("{symbol} on {name} ({env:?}); logs in {LOGS}");
 

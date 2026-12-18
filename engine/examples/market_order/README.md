@@ -34,7 +34,7 @@ cargo run -p engine --example market_order
 - **Logs.** `telemetry::init` writes the order lifecycle (send, ack, fill), as JSON, to
   `market_order.exec.<Sunday>.log`, and everything else to `market_order.diag.<Sunday>.log`,
   in `engine-example-market_order` under the system temp directory. Every line carries the
-  simulated time, not the wall clock. After the run the example prints the execution log:
+  simulated time, not the wall clock, and the candle the strategy got last (`md`). After the run the example prints the execution log:
   the strategy only sees what comes back (acks, fills), while the log also has what the OMS
   sent.
 

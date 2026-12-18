@@ -16,7 +16,7 @@ use instrid::{
     mic::Mic,
 };
 use jiff::Timestamp;
-use mdata::HasTimestamp;
+use mdata::{HasEnd, HasTimestamp};
 use oms::{
     desired::Desired,
     fill::Fill,
@@ -41,6 +41,12 @@ struct Quote {
 
 impl HasTimestamp for Quote {
     fn timestamp(&self) -> Timestamp {
+        self.at
+    }
+}
+
+impl HasEnd for Quote {
+    fn end(&self) -> Timestamp {
         self.at
     }
 }
