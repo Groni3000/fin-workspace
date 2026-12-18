@@ -158,10 +158,13 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
     oms.on_backoff_over(&spy());
     oms.on_exec(&fill(&limit("1", "97"), "1"), &mut pf);
 
-    let exec: Vec<(String, String, String)> = read_log(&dir, "test.exec.")
+    let lines: Vec<serde_json::Value> = read_log(&dir, "test.exec.")
         .lines()
-        .map(|line| {
-            let json: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+        .map(|line| serde_json::from_str(line).expect("a JSON line"))
+        .collect();
+    let exec: Vec<(String, String, String)> = lines
+        .iter()
+        .map(|json| {
             let text = |v: &serde_json::Value| v.as_str().expect("a string").to_string();
             (
                 text(&json["target"]),
@@ -190,6 +193,11 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
     .map(|(level, message)| ("exec".to_string(), level.to_string(), message.to_string()))
     .collect();
     assert_eq!(exec, expected);
+    let reject = lines
+        .iter()
+        .find(|json| json["fields"]["message"] == "reject")
+        .expect("a reject line");
+    assert_eq!(reject["fields"]["reason"], "no", "{reject}");
 
     let diag = read_log(&dir, "test.diag.");
     let lines: Vec<_> = diag.lines().collect();

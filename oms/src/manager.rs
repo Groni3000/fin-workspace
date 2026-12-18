@@ -96,7 +96,7 @@ impl Oms {
     }
 
     fn on_reject(&mut self, order_id: &OrderId, reason: &RejectReason, pf: &mut Portfolio) {
-        tracing::warn!(target: EXEC_TARGET, order_id = ?order_id, "reject");
+        tracing::warn!(target: EXEC_TARGET, order_id = ?order_id, %reason, "reject");
         // Rejected order may be in both unacked or working.
         //
         // Just push it to the portfolio as is.
