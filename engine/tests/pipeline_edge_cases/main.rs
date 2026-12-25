@@ -4,6 +4,10 @@
 
 mod common;
 
+mod closed_market;
+mod held;
+
 mod market_executor;
 mod mkt_stp_lmt_executor;
+mod refuses_first_orders;
 mod unacked_cancel_refused;

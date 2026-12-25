@@ -41,7 +41,7 @@ fn a_cap_of_1_buys_1_when_the_strategy_wants_2_and_asks_no_more() {
             "06:00.000  candle 105, held 1, want 2",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(1));
+    assert_eq!(pf.position(&spy()), position(1));
     assert!(oms.is_empty(), "nothing left in flight");
 }
 
@@ -68,7 +68,7 @@ fn a_cap_of_1_allows_a_reversal_from_long_1_to_short_1() {
             "06:00.000  candle 105, held -1, want -1",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(-1));
+    assert_eq!(pf.position(&spy()), position(-1));
     assert!(oms.is_empty(), "nothing left in flight");
 }
 
@@ -87,6 +87,6 @@ fn halted_sends_nothing() {
             "06:00.000  candle 105, held 0, want 1",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(0));
+    assert_eq!(pf.position(&spy()), position(0));
     assert!(oms.is_empty(), "nothing left in flight");
 }

@@ -1,11 +1,16 @@
 [package]
 name = "instrid"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 description = "Financial instrument identification types"
 license = "MIT OR Apache-2.0"
 
+[lib]
+# `cargo bench` runs only `benches/`, not the unit tests as ignored benchmarks.
+bench = false
+
 [dependencies]
+foldhash = "0.2.0"
 serde = { version = "1", optional = true, features = ["derive"] }
 tradeprim = { path = "../tradeprim" }
 
@@ -14,8 +19,14 @@ proptest = "1.11.0"
 serde_json = { version = "1" }
 # Test-only oracle for calendar arithmetic: `days_in_month` and the instrument
 # constructors are property-checked against jiff. Deliberately NOT a runtime
-# dependency — `instrid` stays free of third-party deps.
+# dependency: `instrid` stays light (foldhash has no dependencies of its own).
 jiff = { version = "1.0", default-features = false }
+# Benchmarks, `cargo bench -p instrid`. Without its defaults: no charts and no rayon.
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "mic"
+harness = false
 
 [build-dependencies]
 csv = { version = "1" }

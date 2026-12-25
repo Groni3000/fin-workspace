@@ -1,10 +1,17 @@
-//! `telemetry::init` and the real `Oms` together: every order-lifecycle line lands in the
-//! execution log, and nothing else does.
+//! `telemetry::init_with` and the real `Oms` together: every order-lifecycle line lands in the
+//! execution log, and nothing else does; the extra layer sees every line.
 //!
-//! The only test in this file: `init` sets the global subscriber, which a process can do once,
+//! The only test in this file: `init_with` sets the global subscriber, which a process can do once,
 //! and each file in `tests/` is its own process.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use engine::telemetry::{self, SimClock};
 use foldhash::HashMap;
@@ -31,6 +38,15 @@ use tradeprim::{
     quantity::Quantity,
 };
 
+/// Counts the lines it sees.
+struct Counted(Arc<AtomicUsize>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Counted {
+    fn on_event(&self, _: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Keeps every request, so the test can name the orders the OMS created.
 #[derive(Default)]
 struct Sent(Vec<Request>);
@@ -55,7 +71,7 @@ fn spy() -> Instrument {
         Asset::new("SPY", AssetClass::Equity).expect("valid asset"),
         Asset::new("USD", AssetClass::Currency).expect("valid asset"),
         Mic::arcx(),
-        Currency::usd(),
+        Currency::usd().into(),
     ))
 }
 
@@ -103,7 +119,8 @@ fn read_log(dir: &Path, prefix: &str) -> String {
 fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
     let dir = std::env::temp_dir().join(format!("engine-telemetry-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    telemetry::init(SimClock::new(), &dir, "test").expect("init");
+    let seen = Arc::new(AtomicUsize::new(0));
+    telemetry::init_with(SimClock::new(), &dir, "test", Counted(Arc::clone(&seen))).expect("init");
 
     tracing::warn!("not an order line");
 
@@ -128,7 +145,8 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
     oms.reconcile(&desired, &pf, &rms, &mut sent);
     oms.on_exec(&ExecEvent::CancelResponse(lmt.order_id(), true), &mut pf);
 
-    // A new limit goes out and is rejected; then a fill nobody knows about.
+    // A new limit goes out and is rejected, the wait after it ends; then a fill nobody knows
+    // about.
     let want = desired.get_mut(&spy()).expect("still there");
     want.set_desired_orders(vec![limit("1", "98")]);
     oms.reconcile(&desired, &pf, &rms, &mut sent);
@@ -137,12 +155,16 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
         &ExecEvent::Reject(rejected.order_id(), RejectReason::Venue("no".to_string())),
         &mut pf,
     );
+    oms.on_backoff_over(&spy());
     oms.on_exec(&fill(&limit("1", "97"), "1"), &mut pf);
 
-    let exec: Vec<(String, String, String)> = read_log(&dir, "test.exec.")
+    let lines: Vec<serde_json::Value> = read_log(&dir, "test.exec.")
         .lines()
-        .map(|line| {
-            let json: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+        .map(|line| serde_json::from_str(line).expect("a JSON line"))
+        .collect();
+    let exec: Vec<(String, String, String)> = lines
+        .iter()
+        .map(|json| {
             let text = |v: &serde_json::Value| v.as_str().expect("a string").to_string();
             (
                 text(&json["target"]),
@@ -162,6 +184,8 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
         ("INFO", "cancelled"),
         ("INFO", "send desired order"),
         ("WARN", "reject"),
+        ("WARN", "no new order for 1s"),
+        ("INFO", "orders may go out again"),
         ("INFO", "fill"),
         ("WARN", "fill for unknown order"),
     ]
@@ -169,11 +193,17 @@ fn order_lifecycle_lines_go_to_the_exec_log_and_nothing_else_does() {
     .map(|(level, message)| ("exec".to_string(), level.to_string(), message.to_string()))
     .collect();
     assert_eq!(exec, expected);
+    let reject = lines
+        .iter()
+        .find(|json| json["fields"]["message"] == "reject")
+        .expect("a reject line");
+    assert_eq!(reject["fields"]["reason"], "no", "{reject}");
 
     let diag = read_log(&dir, "test.diag.");
     let lines: Vec<_> = diag.lines().collect();
     assert_eq!(lines.len(), 1, "{diag}");
     assert!(lines[0].ends_with("WARN not an order line"), "{diag}");
+    assert_eq!(seen.load(Ordering::Relaxed), expected.len() + 1);
 
     let _ = fs::remove_dir_all(&dir);
 }

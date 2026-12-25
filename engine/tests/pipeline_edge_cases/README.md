@@ -34,6 +34,9 @@ So the idea is simple: pin every non-obvious behavior of pipeline
 executor made for its cases, such as `unacked_cancel_refused` (a venue that refuses to cancel
 an order it hasn't acked yet).
 
+`closed_market` is about the trading hours rather than an executor: an order decided on a
+session's last candle waits for the next session's first one.
+
 #### Why one folder per executor
 
 What the pipeline does depends on the executor underneath. `MarketExecutor` fills a whole

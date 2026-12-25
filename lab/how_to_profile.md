@@ -15,6 +15,6 @@ debug = 1
 Build with `--profile profiling` and the binary lands in `target/profiling/`:
 
 ```zsh
-cargo build --profile profiling -p lab --bin file_reader
-samply record ./target/profiling/file_reader
+cargo build --profile profiling -p lab --features kafka --bin strat_1
+samply record ./target/profiling/strat_1
 ```

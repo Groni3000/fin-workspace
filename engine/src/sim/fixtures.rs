@@ -1,14 +1,12 @@
 //! Shared by the simulated executors' tests: candles with their own open/high/low/close,
 //! and a run through `SimQueue` that describes every event.
 
-use std::convert::Infallible;
-
 use instrid::{
     asset::{Asset, AssetClass},
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Ohlcv, Tagged};
 use oms::{
     order::{New, Order, OrderBuilder, OrderType},
@@ -36,18 +34,15 @@ pub const REJECT: i64 = 3 * MS;
 pub const FILL: i64 = 5 * MS;
 
 pub type Record = Tagged<Ohlcv>;
-pub type Stream = std::vec::IntoIter<Result<Record, Infallible>>;
+pub type Stream = std::vec::IntoIter<Result<Record, !>>;
 
-/// A bar at `secs`, as `[open, high, low, close]`.
-pub fn bar(
-    instrument: Instrument,
-    secs: i64,
-    [o, h, l, c]: [&str; 4],
-) -> Result<Record, Infallible> {
+/// A one-minute bar at `secs`, as `[open, high, low, close]`.
+pub fn bar(instrument: Instrument, secs: i64, [o, h, l, c]: [&str; 4]) -> Result<Record, !> {
+    let ts = Timestamp::from_second(secs).expect("valid timestamp");
     Ok(Tagged::new(
         instrument,
         Ohlcv::new(
-            Timestamp::from_second(secs).expect("valid timestamp"),
+            ts..ts + SignedDuration::from_mins(1),
             px(o),
             px(h),
             px(l),
@@ -73,7 +68,7 @@ fn stock(symbol: &str) -> Instrument {
         Asset::new(symbol, AssetClass::Equity).expect("valid asset"),
         Asset::new("USD", AssetClass::Currency).expect("valid asset"),
         Mic::arcx(),
-        Currency::usd(),
+        Currency::usd().into(),
     ))
 }
 
@@ -96,9 +91,9 @@ pub fn px(price: &str) -> Price {
 /// Sends `start` at time 0, then drains the queue. After each event, whatever
 /// `react` returns is sent too. Returns every event as `(ts, description)`, with
 /// orders named by their index in `orders`: `#0`, `#1`, ...
-pub fn run<E: Executor>(
+pub fn run<E: Executor<Record>>(
     exec: E,
-    bars: Vec<Result<Record, Infallible>>,
+    bars: Vec<Result<Record, !>>,
     orders: &[Order<New>],
     start: Vec<Request>,
     mut react: impl FnMut(&Event<Record>) -> Option<Request>,
@@ -118,9 +113,9 @@ pub fn run<E: Executor>(
 }
 
 /// `run` with no reactions: every order is sent at time 0.
-pub fn send<E: Executor>(
+pub fn send<E: Executor<Record>>(
     exec: E,
-    bars: Vec<Result<Record, Infallible>>,
+    bars: Vec<Result<Record, !>>,
     orders: &[Order<New>],
 ) -> Vec<(i64, String)> {
     let start = orders.iter().map(|o| Request::SendOrder(*o)).collect();
@@ -146,6 +141,7 @@ fn describe(event: &Event<Record>, orders: &[Order<New>]) -> String {
             let reason = match reason {
                 RejectReason::UnsupportedOrderType(_) => "unsupported order type",
                 RejectReason::DuplicateOrderId => "duplicate order id",
+                RejectReason::OutOfTradingHours => "out of trading hours",
                 RejectReason::Venue(text) => text,
             };
             format!("reject {} {reason}", name(*id))

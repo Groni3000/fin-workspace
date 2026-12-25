@@ -24,7 +24,7 @@ fn long_1_to_short_1_is_one_sell_for_2() {
             "05:00.000  candle 104, held -1, want -1",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(-1));
+    assert_eq!(pf.position(&spy()), position(-1));
     assert!(oms.is_empty(), "nothing left in flight");
 }
 
@@ -47,6 +47,6 @@ fn long_2_to_short_1_before_the_buy_fills_is_one_sell_for_3() {
             "04:00.000  candle 103, held -1, want -1",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(-1));
+    assert_eq!(pf.position(&spy()), position(-1));
     assert!(oms.is_empty(), "nothing left in flight");
 }

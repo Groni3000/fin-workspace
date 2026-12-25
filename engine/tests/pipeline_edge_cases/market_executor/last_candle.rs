@@ -18,7 +18,7 @@ fn a_buy_sent_on_the_last_candle_is_left_working() {
             "03:00.200  ack",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(0));
+    assert_eq!(pf.position(&spy()), position(0));
     assert!(pf.fills().is_empty());
     assert!(!oms.is_empty(), "the buy is still working");
 }
@@ -41,6 +41,6 @@ fn an_exit_sent_on_the_last_candle_leaves_the_position_open() {
         ]
     );
     // Long, although the strategy's last decision was flat: the sell never filled.
-    assert_eq!(pf.position(&spy()), &position(1));
+    assert_eq!(pf.position(&spy()), position(1));
     assert!(!oms.is_empty(), "the sell is still working");
 }

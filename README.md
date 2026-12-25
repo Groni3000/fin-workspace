@@ -43,7 +43,7 @@ strategy, then lets the OMS reconcile.
 | [`tradeprim`](./tradeprim) | `Price`, `Quantity`, `Position`, `Side`, `Currency` (ISO 4217), `Volume`, notionals; fixed-point decimals |
 | [`instrid`](./instrid) | instrument identity: `Asset`, `Mic`, `Tenor`, `Instrument` (`Stock`, `FuturesContract`, `OptionContract`), and `Specification` (tick size, point value, quantity limits); features `mic-full`, `serde` |
 | [`futchain`](./futchain) | `FutChain` walks a contract through its listed months; `EndOfTrading` rules give the last trading date |
-| [`mdata`](./mdata) | market-data record traits (`HasTimestamp`, `Candle`, …), `MarketData`, `Ohlcv`, `Tagged`; `aggregation`; `formats` (FRD; the chain reader is behind `frd-chain`) |
+| [`mdata`](./mdata) | market-data record traits (`HasTimestamp`, `Candle`, …), `MarketData`, `Ohlcv`, `Tagged`; `aggregation` |
 | [`oms`](./oms) | orders and fills, the executor protocol (`Request`, `ExecEvent`), `Oms`, `Portfolio`, `Rms`, `Desired` |
 | [`engine`](./engine) | events and `EventSource`, `event_loop::run`, the `Traded` trait, `SimQueue` and simulated executors, `telemetry` (execution and diagnostics logs) |
 | [`indicators`](./indicators) | streaming SMA, EWMA, RSI, TR, ATR that match pandas |

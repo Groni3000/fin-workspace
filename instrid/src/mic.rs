@@ -482,7 +482,7 @@ include!(concat!(env!("OUT_DIR"), "/mic_generated.rs"));
 // `MIC_STRINGS` blob — slicing a `'static` byte slice yields a `'static`
 // string slice, so no allocation or leaking is required.
 
-use std::collections::HashMap;
+use foldhash::{HashMap, HashMapExt};
 use std::sync::OnceLock;
 
 static MIC_RECORDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mic_records.bin"));

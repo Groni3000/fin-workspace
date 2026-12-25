@@ -1,13 +1,15 @@
 //! Candles of a longer interval built out of shorter records: fixed intervals
 //! ([`CandleAggregator`]), trading sessions ([`SessionAggregator`]) and weeks ([`WeekAggregator`]).
 
+use std::ops::Range;
+
 use jiff::{
     SignedDuration, Timestamp, ToSpan,
-    civil::{Date, DateTime, Time},
+    civil::{Date, Time},
     tz::{AmbiguousOffset, TimeZone},
 };
 
-use crate::{Candle, HasTimestamp, HasVolume, Ohlcv};
+use crate::{Candle, HasEnd, HasVolume, Ohlcv, session::Session};
 
 /// `time` on `date` in `tz`. A repeated time (DST ends) is the earlier one. A skipped time (DST
 /// starts) counts from the start of the day: the day's first instant plus `time` since midnight.
@@ -30,6 +32,7 @@ fn local_to_utc(tz: &TimeZone, date: Date, time: Time) -> Timestamp {
 
 /// Fixed-interval OHLCV aggregation. The grid restarts at `bucket_origin` local time each day
 /// (local midnight when unset), so a bucket always opens exactly at the origin regardless of DST.
+/// A bar ends an interval after it starts, or at the next origin if that comes first.
 #[derive(Debug)]
 pub struct CandleAggregator {
     interval: i64,
@@ -64,14 +67,14 @@ impl CandleAggregator {
         self.candle.take()
     }
 
-    /// The most recent occurrence of `origin` at or before `ts`. No timezone lookup while `ts`
+    /// The last `origin` at or before `ts`, and the next one. No timezone lookup while `ts`
     /// stays inside the cached window.
-    fn anchor(&mut self, ts: Timestamp) -> Timestamp {
+    fn day(&mut self, ts: Timestamp) -> (Timestamp, Timestamp) {
         if let Some((start, end)) = self.window
             && ts >= start
             && ts < end
         {
-            return start;
+            return (start, end);
         }
         let date = self.tz.to_datetime(ts).date();
         let today = local_to_utc(&self.tz, date, self.origin);
@@ -84,15 +87,16 @@ impl CandleAggregator {
         };
         self.window = Some((start, end));
 
-        start
+        (start, end)
     }
 
-    fn bucket_start(&mut self, ts: Timestamp) -> Timestamp {
-        let anchor = self.anchor(ts);
-        // `anchor <= ts` by construction, so plain flooring is enough.
-        let floored = ts.duration_since(anchor).as_secs() / self.interval * self.interval;
-
-        anchor + SignedDuration::from_secs(floored)
+    fn bucket(&mut self, ts: Timestamp) -> Range<Timestamp> {
+        let (origin, next_origin) = self.day(ts);
+        // `origin <= ts` by construction, so plain flooring is enough.
+        let floored = ts.duration_since(origin).as_secs() / self.interval * self.interval;
+        let start = origin + SignedDuration::from_secs(floored);
+        let end = start + SignedDuration::from_secs(self.interval);
+        start..end.min(next_origin)
     }
 
     /// Updates the aggregator with a new candle, returning the aggregated bar if it completes a bucket.
@@ -100,13 +104,15 @@ impl CandleAggregator {
         let ts = c.timestamp();
         debug_assert!(ts >= self.last_ts, "input stream must be ordered");
         self.last_ts = ts;
-        let bucket = self.bucket_start(ts);
         match &mut self.candle {
-            Some(cur) if cur.timestamp() == bucket => {
+            Some(cur) if ts < cur.end() => {
                 cur.merge(c);
                 None
             }
-            _ => self.candle.replace(Ohlcv::seed(bucket, c)),
+            _ => {
+                let bucket = self.bucket(ts);
+                self.candle.replace(Ohlcv::seed(bucket, c))
+            }
         }
     }
 
@@ -115,128 +121,77 @@ impl CandleAggregator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionType {
-    OneDay,
-    Overnight,
-}
-
-/// One bar per trading session. Emitted bars are stamped at the session open, so their local
-/// date is the session's own calendar day even when the session opens the evening before.
+/// One bar per trading day of a [`Session`], from its open to its close. A bar is stamped at the
+/// open, so its local date is the evening before for a session that opens then.
+///
+/// Records outside the session are left out: after the close, in a break, or on a day that
+/// doesn't trade.
 #[derive(Debug)]
 pub struct SessionAggregator {
-    start_time: Time,
-    end_time: Time,
-    session_type: SessionType,
-    tz: TimeZone,
+    session: Session,
     candle: Option<Ohlcv>,
-    current_key: Option<Date>,
+    /// When the last record's span ends; until then, no need to ask the session.
+    span_end: Timestamp,
     outside_session: u64,
     last_ts: Timestamp,
 }
 
 impl SessionAggregator {
-    pub fn new(start_time: Time, end_time: Time, tz: TimeZone) -> Self {
-        let session_type = if start_time < end_time {
-            SessionType::OneDay
-        } else {
-            SessionType::Overnight
-        };
+    pub fn new(session: Session) -> Self {
         Self {
-            start_time,
-            end_time,
-            session_type,
-            tz,
+            session,
             candle: None,
-            current_key: None,
+            span_end: Timestamp::MIN,
             outside_session: 0,
             last_ts: Timestamp::MIN,
         }
-    }
-
-    pub fn session_type(&self) -> SessionType {
-        self.session_type
     }
 
     pub fn candle(&self) -> Option<&Ohlcv> {
         self.candle.as_ref()
     }
 
-    pub fn current_key(&self) -> Option<Date> {
-        self.current_key
-    }
-
-    /// Records falling outside `[start_time, end_time)`; a non-zero count on liquid data
-    /// means the session window is misconfigured.
+    /// Records left out; a non-zero count on liquid data means the session is misconfigured.
     pub fn outside_session(&self) -> u64 {
         self.outside_session
     }
 
     pub fn flush(&mut self) -> Option<Ohlcv> {
-        self.current_key = None;
         self.candle.take()
-    }
-
-    pub fn within_session(&self, t: Time) -> bool {
-        match self.session_type {
-            SessionType::OneDay => self.start_time <= t && t < self.end_time,
-            SessionType::Overnight => t >= self.start_time || t < self.end_time,
-        }
-    }
-
-    /// The trading day a record belongs to. Overnight records at/after the open roll to the next.
-    fn session_key(&self, local: DateTime) -> Date {
-        match self.session_type {
-            SessionType::OneDay => local.date(),
-            SessionType::Overnight if local.time() >= self.start_time => {
-                local.date().tomorrow().expect("date is not MAX")
-            }
-            SessionType::Overnight => local.date(),
-        }
-    }
-
-    fn session_open(&self, key: Date) -> Timestamp {
-        let date = match self.session_type {
-            SessionType::OneDay => key,
-            SessionType::Overnight => key.yesterday().expect("date is not MIN"),
-        };
-
-        local_to_utc(&self.tz, date, self.start_time)
     }
 
     pub fn update<C: Candle + HasVolume>(&mut self, c: &C) -> Option<Ohlcv> {
         let ts = c.timestamp();
         debug_assert!(ts >= self.last_ts, "input stream must be ordered");
         self.last_ts = ts;
-        let local = self.tz.to_datetime(ts);
-        if !self.within_session(local.time()) {
-            self.outside_session += 1;
-            return None;
+        if ts >= self.span_end {
+            if !self.session.contains(ts) {
+                self.outside_session += 1;
+                return None;
+            }
+            self.span_end = self.session.span_end(ts);
         }
-        let key = self.session_key(local);
-        match self.current_key {
-            Some(current) if current == key => {
-                self.candle
-                    .as_mut()
-                    .expect("a keyed session always holds a candle")
-                    .merge(c);
+        match &mut self.candle {
+            Some(cur) if ts < cur.end() => {
+                cur.merge(c);
                 None
             }
             _ => {
-                self.current_key = Some(key);
-                self.candle.replace(Ohlcv::seed(self.session_open(key), c))
+                let day = self.session.trade_date(ts);
+                let span = self.session.open_of(day)..self.session.close_of(day);
+                self.candle.replace(Ohlcv::seed(span, c))
             }
         }
     }
 }
 
 /// Daily bars into Sunday-start weeks (Sun->Sat), matching pandas `to_period("W-SAT")`. ISO weeks
-/// would shear a Sunday-evening futures open into the previous week.
+/// would shear a Sunday-evening futures open into the previous week. A bar ends at the next
+/// Sunday's local midnight, whenever its last day closed.
 #[derive(Debug)]
 pub struct WeekAggregator {
     tz: TimeZone,
     candle: Option<Ohlcv>,
-    current_week_start: Option<Date>,
     last_ts: Timestamp,
 }
 
@@ -245,7 +200,6 @@ impl WeekAggregator {
         Self {
             tz,
             candle: None,
-            current_week_start: None,
             last_ts: Timestamp::MIN,
         }
     }
@@ -254,37 +208,29 @@ impl WeekAggregator {
         self.candle.as_ref()
     }
 
-    pub fn current_week_start(&self) -> Option<Date> {
-        self.current_week_start
-    }
-
     pub fn flush(&mut self) -> Option<Ohlcv> {
-        self.current_week_start = None;
         self.candle.take()
     }
 
-    /// The Sunday starting the week of `d`; `d` itself when it is a Sunday.
-    fn week_start(d: Date) -> Date {
-        d - d.weekday().to_sunday_zero_offset().days()
+    /// The local midnight that ends the week of `ts`.
+    fn week_end(&self, ts: Timestamp) -> Timestamp {
+        let date = self.tz.to_datetime(ts).date();
+        let sunday = date - date.weekday().to_sunday_zero_offset().days();
+        local_to_utc(&self.tz, sunday + 7.days(), Time::midnight())
     }
 
     pub fn update<C: Candle + HasVolume>(&mut self, daily: &C) -> Option<Ohlcv> {
         let ts = daily.timestamp();
         debug_assert!(ts >= self.last_ts, "input stream must be ordered");
         self.last_ts = ts;
-        let local_date = self.tz.to_datetime(ts).date();
-        let week_start = Self::week_start(local_date);
-        match self.current_week_start {
-            Some(current) if current == week_start => {
-                self.candle
-                    .as_mut()
-                    .expect("a keyed week always holds a candle")
-                    .merge(daily);
+        match &mut self.candle {
+            Some(cur) if ts < cur.end() => {
+                cur.merge(daily);
                 None
             }
             _ => {
-                self.current_week_start = Some(week_start);
-                self.candle.replace(Ohlcv::seed(daily.timestamp(), daily))
+                let end = self.week_end(ts);
+                self.candle.replace(Ohlcv::seed(ts..end, daily))
             }
         }
     }
@@ -293,7 +239,8 @@ impl WeekAggregator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::civil::{date, datetime, time};
+    use crate::HasTimestamp;
+    use jiff::civil::{Weekday, datetime, time};
     use tradeprim::{price::Price, volume::Volume};
 
     fn eastern() -> TimeZone {
@@ -312,9 +259,10 @@ mod tests {
         ohlc(ts, price, price, price, price, volume)
     }
 
+    /// A one-minute candle.
     fn ohlc(ts: Timestamp, open: &str, high: &str, low: &str, close: &str, volume: u64) -> Ohlcv {
         Ohlcv::new(
-            ts,
+            ts..ts + SignedDuration::from_mins(1),
             p(open),
             p(high),
             p(low),
@@ -480,6 +428,37 @@ mod tests {
         }
     }
 
+    /// The clocks go forward on 2008-03-09, so the day has 23 hours: fifteen 90-minute bars and a
+    /// last one of 30 minutes. The record at midnight opens the next day's first bar. All times
+    /// are New York's.
+    #[test]
+    fn a_bar_ends_with_its_interval_or_at_the_next_origin() {
+        let mut agg = CandleAggregator::new(SignedDuration::from_mins(90), None, eastern());
+        let local = |ts, format| eastern().to_datetime(ts).strftime(format).to_string();
+        let mut bars = Vec::new();
+        for (date, time) in [
+            ((2008, 3, 9), (22, 15, 0)),
+            ((2008, 3, 9), (23, 45, 0)),
+            ((2008, 3, 10), (0, 0, 0)),
+        ] {
+            agg.update(&at(date, time, "1", 1));
+            let bar = agg.candle().unwrap();
+            bars.push(format!(
+                "{} -> {}",
+                local(bar.timestamp(), "%Y-%m-%d %H:%M"),
+                local(bar.end(), "%H:%M")
+            ));
+        }
+        assert_eq!(
+            bars,
+            [
+                "2008-03-09 22:00 -> 23:30",
+                "2008-03-09 23:30 -> 00:00",
+                "2008-03-10 00:00 -> 01:30",
+            ]
+        );
+    }
+
     /// A record earlier in the day than the origin belongs to the previous day's anchor.
     #[test]
     fn record_before_origin_uses_previous_anchor() {
@@ -508,46 +487,74 @@ mod tests {
 
     // --- Sessions ---
 
-    /// An overnight session opening 18:00 belongs to the *next* trading day.
-    #[test]
-    fn overnight_key_rolls_to_next_day() {
-        let mut agg = SessionAggregator::new(time(18, 0, 0, 0), time(17, 0, 0, 0), eastern());
-        assert_eq!(agg.session_type(), SessionType::Overnight);
+    const WEEKDAYS: [Weekday; 5] = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+    ];
 
-        agg.update(&at((2025, 6, 8), (18, 30, 0), "1", 1));
-        assert_eq!(agg.current_key(), Some(date(2025, 6, 9)));
-
-        // Monday morning is the same session.
-        assert!(agg.update(&at((2025, 6, 9), (9, 30, 0), "2", 1)).is_none());
-        assert_eq!(agg.current_key(), Some(date(2025, 6, 9)));
+    fn weekdays(open: Time, close: Time) -> Session {
+        Session::new(eastern(), open, close, &WEEKDAYS).unwrap()
     }
 
-    /// The emitted daily bar is stamped at the session open, not at its first record.
+    /// Sunday evening and Monday morning are one session. Its bar runs from the open to the
+    /// close, not from its first record to its last.
     #[test]
-    fn session_bar_is_stamped_at_session_open() {
-        let mut agg = SessionAggregator::new(time(18, 0, 0, 0), time(17, 0, 0, 0), eastern());
+    fn an_overnight_session_is_one_bar_from_open_to_close() {
+        let mut agg = SessionAggregator::new(weekdays(time(18, 0, 0, 0), time(17, 0, 0, 0)));
 
-        agg.update(&at((2025, 6, 8), (18, 3, 0), "1", 1));
-        let completed = agg
-            .update(&at((2025, 6, 9), (18, 30, 0), "2", 1))
-            .expect("second session closes the first");
+        assert!(agg.update(&at((2025, 6, 8), (18, 3, 0), "1", 1)).is_none());
+        assert!(agg.update(&at((2025, 6, 9), (9, 30, 0), "2", 1)).is_none());
+        let monday = agg
+            .update(&at((2025, 6, 9), (18, 0, 0), "3", 1))
+            .expect("the second session closes the first");
 
+        assert_eq!((monday.open(), monday.close()), (p("1"), p("2")));
         assert_eq!(
-            completed.timestamp(),
-            at((2025, 6, 8), (18, 0, 0), "0", 0).timestamp()
+            (monday.timestamp(), monday.end()),
+            (
+                at((2025, 6, 8), (18, 0, 0), "0", 0).timestamp(),
+                at((2025, 6, 9), (17, 0, 0), "0", 0).timestamp(),
+            )
         );
     }
 
+    /// The morning's records and the afternoon's make one bar, without the one in the break.
     #[test]
-    fn outside_session_records_are_counted_not_aggregated() {
-        let mut agg = SessionAggregator::new(time(9, 30, 0, 0), time(16, 0, 0, 0), eastern());
-        assert_eq!(agg.session_type(), SessionType::OneDay);
+    fn a_break_does_not_split_the_bar() {
+        let session = weekdays(time(9, 30, 0, 0), time(16, 0, 0, 0))
+            .with_break(time(12, 0, 0, 0), time(13, 0, 0, 0))
+            .unwrap();
+        let mut agg = SessionAggregator::new(session);
 
-        assert!(agg.update(&at((2025, 6, 10), (8, 0, 0), "1", 1)).is_none());
-        assert!(agg.update(&at((2025, 6, 10), (16, 0, 0), "2", 1)).is_none());
+        for (time, price) in [((11, 59, 0), "1"), ((12, 0, 0), "9"), ((13, 0, 0), "2")] {
+            assert!(agg.update(&at((2025, 6, 13), time, price, 1)).is_none());
+        }
+        let bar = agg.candle().unwrap();
+        assert_eq!((bar.high(), bar.close()), (p("2"), p("2")));
+        assert_eq!(bar.volume(), Volume::from_units(2));
+    }
 
-        assert_eq!(agg.outside_session(), 2);
-        assert!(agg.candle().is_none());
+    /// Before the open, in the break, at the close and on a Saturday.
+    #[test]
+    fn records_outside_the_session_are_counted_not_aggregated() {
+        let session = weekdays(time(9, 30, 0, 0), time(16, 0, 0, 0))
+            .with_break(time(12, 0, 0, 0), time(13, 0, 0, 0))
+            .unwrap();
+        let mut agg = SessionAggregator::new(session);
+
+        for (date, time) in [
+            ((2025, 6, 13), (8, 0, 0)),
+            ((2025, 6, 13), (12, 30, 0)),
+            ((2025, 6, 13), (16, 0, 0)),
+            ((2025, 6, 14), (10, 0, 0)),
+        ] {
+            assert!(agg.update(&at(date, time, "1", 1)).is_none());
+            assert!(agg.candle().is_none(), "{date:?} {time:?}");
+        }
+        assert_eq!(agg.outside_session(), 4);
     }
 
     // --- Weeks ---
@@ -560,14 +567,31 @@ mod tests {
         let friday = at((2025, 6, 13), (18, 0, 0), "2", 1);
 
         assert!(week.update(&sunday).is_none());
-        assert_eq!(week.current_week_start(), Some(date(2025, 6, 8)));
         assert!(week.update(&friday).is_none());
-        assert_eq!(week.current_week_start(), Some(date(2025, 6, 8)));
 
         let next_sunday = at((2025, 6, 15), (18, 0, 0), "3", 1);
         let completed = week.update(&next_sunday).expect("new week");
         assert_eq!(completed.open(), p("1"));
         assert_eq!(completed.close(), p("2"));
+        assert_eq!(completed.timestamp(), sunday.timestamp());
+    }
+
+    /// Days that open at midnight, as on a market that never closes: Saturday's is the week's
+    /// last, Sunday's opens the next. The clocks go forward within the second week.
+    #[test]
+    fn a_week_ends_at_the_next_sundays_midnight() {
+        let mut week = WeekAggregator::new(eastern());
+        let midnight = |date| at(date, (0, 0, 0), "1", 1);
+
+        assert!(week.update(&midnight((2025, 3, 7))).is_none());
+        assert!(week.update(&midnight((2025, 3, 8))).is_none());
+        let sunday = midnight((2025, 3, 9));
+        let first = week.update(&sunday).expect("new week");
+        assert_eq!(first.end(), sunday.timestamp());
+        assert_eq!(
+            week.candle().unwrap().end(),
+            midnight((2025, 3, 16)).timestamp()
+        );
     }
 
     mod preserve_behavior {
@@ -617,8 +641,8 @@ mod tests {
 
         #[test]
         fn session_chains_into_week() {
-            let mut session =
-                SessionAggregator::new(time(18, 0, 0, 0), time(17, 0, 0, 0), eastern());
+            let hours = weekdays(time(18, 0, 0, 0), time(17, 0, 0, 0));
+            let mut session = SessionAggregator::new(hours);
             let mut week = WeekAggregator::new(eastern());
 
             for (date, price) in [

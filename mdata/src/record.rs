@@ -14,6 +14,16 @@ pub trait HasTimestamp {
     fn timestamp(&self) -> Timestamp;
 }
 
+/// The record covers a stretch of time, from its [`timestamp`](HasTimestamp::timestamp) to its
+/// end.
+pub trait HasEnd: HasTimestamp {
+    /// The first moment after the record: 09:30:00 for the one-minute candle of 09:29.
+    ///
+    /// A source that reports the last moment *in* the record (Binance's `09:29:59.999`) has to
+    /// be converted.
+    fn end(&self) -> Timestamp;
+}
+
 /// The record belongs to a known internal representation of an instrument.
 pub trait HasInstrument {
     fn instrument(&self) -> Instrument;
@@ -31,10 +41,9 @@ pub trait HasLastPrice: HasTimestamp {
     fn last_price(&self) -> Price;
 }
 
-/// Represents an unknown time span aggregated candle.
-///
-/// Naturally extends HasLastPrice.
-pub trait Candle: HasLastPrice {
+/// Prices over a stretch of time of any length: it opens at its
+/// [`timestamp`](HasTimestamp::timestamp) and is over at its [`end`](HasEnd::end).
+pub trait Candle: HasLastPrice + HasEnd {
     fn open(&self) -> Price;
     fn high(&self) -> Price;
     fn low(&self) -> Price;

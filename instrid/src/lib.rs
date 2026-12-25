@@ -4,7 +4,9 @@ pub mod asset;
 pub mod inline_str;
 pub mod instruments;
 pub mod mic;
+pub mod settlement_notional;
 pub mod spec;
+pub mod symbols;
 pub mod tenor;
 
 // TODO:
@@ -19,7 +21,7 @@ pub mod tenor;
 pub mod prelude {
     pub use crate::asset::{Asset, AssetClass};
     pub use crate::instruments::{
-        ExerciseStyle, FuturesContract, Instrument, OptionContract, OptionKind, Stock,
+        Crypto, ExerciseStyle, FuturesContract, Instrument, OptionContract, OptionKind, Stock,
         TradedInstrument,
     };
     pub use crate::mic::{
@@ -81,7 +83,7 @@ mod calendar_tests {
             Asset::new("AAPL", AssetClass::Equity).unwrap(),
             Asset::new("USD", AssetClass::Currency).unwrap(),
             Mic::xnas(),
-            Currency::usd(),
+            Currency::usd().into(),
             year,
             tenor,
             day,
@@ -100,7 +102,7 @@ mod calendar_tests {
             Asset::new("CL", AssetClass::Commodity).unwrap(),
             Asset::new("USD", AssetClass::Currency).unwrap(),
             Mic::xnym(),
-            Currency::usd(),
+            Currency::usd().into(),
             year,
             tenor,
             day,
@@ -230,7 +232,7 @@ mod calendar_tests {
             format!(
                 r#"{{"base":{{"name":"AAPL","class":"Equity"}},
                      "price_quotation":{{"name":"USD","class":"Currency"}},
-                     "mic":"XNAS","settlement_currency":"USD",
+                     "mic":"XNAS","settlement":{{"name":"USD","class":"Currency"}},
                      "year":{year},"tenor":{month},"day":{day},
                      "kind":"Call","style":"American","strike":"200"}}"#
             )
@@ -241,7 +243,7 @@ mod calendar_tests {
             format!(
                 r#"{{"base":{{"name":"CL","class":"Commodity"}},
                      "price_quotation":{{"name":"USD","class":"Currency"}},
-                     "mic":"XNYM","settlement_currency":"USD",
+                     "mic":"XNYM","settlement":{{"name":"USD","class":"Currency"}},
                      "year":{year},"tenor":{month},"day":{day}}}"#
             )
         }

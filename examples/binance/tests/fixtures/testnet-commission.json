@@ -1,0 +1,106 @@
+[
+  {
+    "symbol": "BTCUSDT",
+    "standardCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "specialCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "taxCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "discount": {
+      "enabledForAccount": true,
+      "enabledForSymbol": true,
+      "discount": "0.00000000"
+    }
+  },
+  {
+    "symbol": "ETHUSDT",
+    "standardCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "specialCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "taxCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "discount": {
+      "enabledForAccount": true,
+      "enabledForSymbol": true,
+      "discount": "0.00000000"
+    }
+  },
+  {
+    "symbol": "BNBUSDT",
+    "standardCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "specialCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "taxCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "discount": {
+      "enabledForAccount": true,
+      "enabledForSymbol": true,
+      "discount": "0.00000000"
+    }
+  },
+  {
+    "symbol": "BTCEUR",
+    "standardCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "specialCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "taxCommission": {
+      "maker": "0.00000000",
+      "taker": "0.00000000",
+      "buyer": "0.00000000",
+      "seller": "0.00000000"
+    },
+    "discount": {
+      "enabledForAccount": true,
+      "enabledForSymbol": true,
+      "discount": "0.00000000"
+    }
+  }
+]

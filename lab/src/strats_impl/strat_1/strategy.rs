@@ -3,18 +3,19 @@ use foldhash::{HashMap, HashMapExt};
 use futchain::{FutChain, eot::EndOfTrading};
 use instrid::instruments::{FuturesContract, Instrument};
 use jiff::{
-    civil::{Date, DateTime, time},
+    civil::{Date, DateTime, Weekday, time},
     tz::TimeZone,
 };
 use mdata::{
     Candle, HasInstrument, HasLastPrice, HasTimestamp, HasVolume, aggregation::SessionAggregator,
+    session::Session,
 };
 use oms::{desired::Desired, fill::Fill, portfolio::Portfolio, protocol::ExecEvent};
 use tradeprim::{position::Position, price::Price, quantity::Quantity};
 
 use engine::{
     event::{Event, Kind},
-    strategy::Traded,
+    strategy::{Timers, Traded},
 };
 
 use crate::strats_impl::strat_1::config::Config;
@@ -80,6 +81,19 @@ impl State {
         traded_instrument: Option<Instrument>,
         eot_date: Option<Date>,
     ) -> State {
+        let session = Session::new(
+            TimeZone::get("America/Chicago").expect("the tz database has America/Chicago"),
+            time(17, 0, 0, 0),
+            time(16, 0, 0, 0),
+            &[
+                Weekday::Monday,
+                Weekday::Tuesday,
+                Weekday::Wednesday,
+                Weekday::Thursday,
+                Weekday::Friday,
+            ],
+        )
+        .expect("a session that opens and closes at different times");
         State {
             fired_today: false,
             last_known_date: Date::MIN,
@@ -88,11 +102,7 @@ impl State {
             traded_instrument,
             eot_date,
             settling: Vec::new(),
-            session_aggregator: SessionAggregator::new(
-                time(17, 0, 0, 0),
-                time(16, 0, 0, 0),
-                TimeZone::get("America/Chicago").expect("the tz database has America/Chicago"),
-            ),
+            session_aggregator: SessionAggregator::new(session),
         }
     }
 }
@@ -101,7 +111,7 @@ impl<E: EndOfTrading, R> Traded<R> for Strategy<E>
 where
     R: HasTimestamp + HasInstrument + Candle + HasVolume,
 {
-    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<R>, pf: &Portfolio, _timers: &mut Timers) {
         Strategy::on_event(self, event, pf);
     }
 
@@ -172,6 +182,15 @@ impl<E: EndOfTrading> Strategy<E> {
             Kind::FeedError(_err) => {
                 // This strategy does not require specific actions of FeedError.
             }
+            Kind::Timer(_) => {
+                // This strategy starts no timers.
+            }
+            Kind::Held(..) => {
+                // Only a live queue sends it; this strategy runs in backtests.
+            }
+            Kind::MarketClosed(_) | Kind::MarketOpen(_) => {
+                // This strategy's queue knows no trading hours.
+            }
         }
     }
 
@@ -181,7 +200,7 @@ impl<E: EndOfTrading> Strategy<E> {
     fn prune_settled(&mut self, pf: &Portfolio) {
         let mut settling = std::mem::take(&mut self.state.settling);
         settling.retain(|instrument| {
-            let done = pf.position(instrument) == &Position::Flat
+            let done = pf.position(instrument) == Position::Flat
                 && self
                     .desired
                     .get(instrument)

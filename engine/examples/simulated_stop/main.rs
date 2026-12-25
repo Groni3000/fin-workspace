@@ -9,7 +9,7 @@ use engine::{
     event::{Event, Kind},
     event_loop::run,
     sim::{MarketExecutor, SimQueue},
-    strategy::Traded,
+    strategy::{Timers, Traded},
     telemetry::{self, SimClock},
 };
 use foldhash::HashMap;
@@ -18,7 +18,7 @@ use instrid::{
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Candle, Ohlcv, Tagged};
 use oms::{
     desired::Desired, manager::Oms, portfolio::Portfolio, protocol::ExecEvent, rms::NaiveRms,
@@ -105,7 +105,7 @@ fn main() {
         .map(|(ts, what)| (ts, what.to_string()))
         .collect();
     assert_eq!(strategy.seen, expected);
-    assert_eq!(pf.position(&spy), &Position::Flat);
+    assert_eq!(pf.position(&spy), Position::Flat);
 
     let expected = [
         "1970-01-01T00:01:00Z  send market order Buy 1",
@@ -145,7 +145,7 @@ impl StopOut {
 }
 
 impl Traded<Tagged<Ohlcv>> for StopOut {
-    fn on_event(&mut self, event: &Event<Tagged<Ohlcv>>, _pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Tagged<Ohlcv>>, _pf: &Portfolio, _timers: &mut Timers) {
         let what = match event.kind() {
             Kind::MarketData(candle) => {
                 let mut what = format!(
@@ -238,6 +238,7 @@ fn exec_log(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A one-minute candle.
 fn candle(
     spy: Instrument,
     secs: i64,
@@ -247,7 +248,14 @@ fn candle(
     let ts = Timestamp::from_second(secs).expect("valid timestamp");
     Ok(Tagged::new(
         spy,
-        Ohlcv::new(ts, px(o), px(h), px(l), px(c), Volume::ZERO),
+        Ohlcv::new(
+            ts..ts + SignedDuration::from_mins(1),
+            px(o),
+            px(h),
+            px(l),
+            px(c),
+            Volume::ZERO,
+        ),
     ))
 }
 
@@ -256,7 +264,7 @@ fn spy() -> Instrument {
         Asset::new("SPY", AssetClass::Equity).expect("valid asset"),
         Asset::new("USD", AssetClass::Currency).expect("valid asset"),
         Mic::arcx(),
-        Currency::usd(),
+        Currency::usd().into(),
     ))
 }
 

@@ -1,5 +1,4 @@
 use std::{
-    path::Path,
     str::FromStr,
     sync::{
         Arc,
@@ -14,7 +13,7 @@ use engine::{
     telemetry::{self, SimClock},
 };
 use foldhash::{HashMap, HashMapExt};
-use futchain::{FutChain, ListedTenors};
+use futchain::ListedTenors;
 use instrid::instruments::{FuturesContract, Instrument};
 use lab::{
     formats::{
@@ -23,7 +22,6 @@ use lab::{
     },
     strats_impl::strat_1::{config::Config, strategy::Strategy},
 };
-use mdata::formats::frd::{ChainReader, ReadError};
 use oms::{
     manager::Oms,
     portfolio::Portfolio,
@@ -40,32 +38,13 @@ fn main() {
     telemetry::init(clock.clone(), "lab/logs", "strat_1").expect("logging can start");
 
     let config = Config::default();
-    let mut strategy = Strategy::new("Frd RB backtest".into(), config);
+    let mut strategy = Strategy::new("RB backtest".into(), config);
     let listing = ListedTenors::monthly();
     let init_futures_contract = match strategy.config().instrument() {
         Instrument::Futures(fut) => fut,
         _ => panic!("This strategy is for futures only!"),
     };
     match source_from_args() {
-        Source::FrdFiles => {
-            let md = init_files_md(&listing, init_futures_contract).unwrap();
-            let pf = Portfolio::new();
-            let oms = Oms::default();
-            let mut event_queue = SimQueue::new(
-                md,
-                MarketExecutor::new(
-                    Duration::from_millis(250).as_nanos() as u64,
-                    Duration::from_secs(1).as_nanos() as u64,
-                    Duration::from_millis(250).as_nanos() as u64,
-                    Duration::from_millis(250).as_nanos() as u64,
-                ),
-            );
-            let rms = rms_from_args();
-
-            tracing::info!(strategy = strategy.id(), "backtest start");
-            let (oms, pf) = run(&mut event_queue, &mut strategy, oms, pf, &rms, &clock);
-            log_done(&oms, &pf);
-        }
         Source::KafkaReplay => {
             let shutdown = Arc::new(AtomicBool::new(false));
             let handler_flag = shutdown.clone();
@@ -121,10 +100,10 @@ fn main() {
 /// never filled, not what the strategy wanted.
 fn log_done(oms: &Oms, pf: &Portfolio) {
     let positions = pf
-        .positions()
+        .holdings()
         .iter()
-        .filter(|(_i, p)| *p != &Position::Flat)
-        .map(|(i, p)| format!("{i}: {p}"))
+        .filter(|(_i, h)| h.position() != Position::Flat)
+        .map(|(i, h)| format!("{i}: {h}"))
         .collect::<Vec<_>>()
         .join(", ");
     let unacked = oms.unacked().values().map(|o| {
@@ -158,7 +137,6 @@ fn log_done(oms: &Oms, pf: &Portfolio) {
 }
 
 enum Source {
-    FrdFiles,
     KafkaReplay,
     KafkaReplayMerged,
 }
@@ -168,7 +146,6 @@ impl FromStr for Source {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "frd" => Ok(Source::FrdFiles),
             "kafka" => Ok(Source::KafkaReplay),
             "kafka_merged" => Ok(Source::KafkaReplayMerged),
             _ => Err(format!("Invalid source: {}", s)),
@@ -176,7 +153,7 @@ impl FromStr for Source {
     }
 }
 
-/// `cargo run --bin strat_1 -- frd naive|max|halted`
+/// `cargo run --features kafka --bin strat_1 -- kafka|kafka_merged naive|max|halted`
 fn rms_from_args() -> Box<dyn Rms> {
     match std::env::args().nth(2).unwrap_or_default().as_str() {
         "naive" => Box::new(NaiveRms),
@@ -190,7 +167,7 @@ fn rms_from_args() -> Box<dyn Rms> {
 fn source_from_args() -> Source {
     std::env::args()
         .nth(1)
-        .unwrap_or(String::from("frd"))
+        .unwrap_or(String::from("kafka"))
         .parse()
         .unwrap()
 }
@@ -203,7 +180,7 @@ fn init_kafka_md(
     let globex = |instr: &FuturesContract| {
         format!(
             "{}{}{}",
-            instr.base().name().as_str(),
+            instr.base().name(),
             instr.tenor().code(),
             instr.year() % 10
         )
@@ -252,7 +229,7 @@ fn init_kafka_merged_md(
     let globex = |instr: &FuturesContract| {
         format!(
             "{}{}{}",
-            instr.base().name().as_str(),
+            instr.base().name(),
             instr.tenor().code(),
             instr.year() % 10
         )
@@ -291,14 +268,4 @@ fn init_kafka_merged_md(
         symbols,
         KafkaSettings::new(1048576, 50, 1_000_000, 1048576),
     )
-}
-fn init_files_md<'a>(
-    listing: &'a ListedTenors,
-    instrument: FuturesContract,
-) -> Result<ChainReader<'a>, ReadError> {
-    let dir = Path::new("lab/data/files/futures/frd");
-    let chain = FutChain::new(instrument, listing).expect("Failed to create FutChain");
-    let market_data = ChainReader::new(chain, dir.to_path_buf())?;
-
-    Ok(market_data)
 }

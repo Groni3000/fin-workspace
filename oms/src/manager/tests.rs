@@ -40,7 +40,7 @@ fn spy() -> Instrument {
         Asset::new("SPY", AssetClass::Equity).expect("SPY is a valid asset name"),
         Asset::new("USD", AssetClass::Currency).expect("USD is a valid asset name"),
         Mic::arcx(),
-        Currency::usd(),
+        Currency::usd().into(),
     ))
 }
 
@@ -119,9 +119,10 @@ mod reconcile {
 
     use crate::{
         desired::Desired,
+        manager::BACKOFF_FIRST,
         manager::tests::{build_lmt, check_oms_state, qty},
         order::{OrderType, TerminationReason},
-        protocol::{ExecEvent, RejectReason, Request},
+        protocol::{ExecEvent, RejectReason, Request, Timer},
         rms::NaiveRms,
     };
     use tradeprim::{Side, position::Position, quantity::Quantity};
@@ -198,7 +199,7 @@ mod reconcile {
 
         // oms should have pushed fill into the portfolio
         assert!(
-            portfolio.position(&instrument) == &fill.as_position(),
+            portfolio.position(&instrument) == fill.as_position(),
             "{}",
             portfolio.position(&instrument)
         );
@@ -229,7 +230,7 @@ mod reconcile {
         // Final asserts: oms should be empty, portfolio should have all fills and a terminated order
         check_oms_state(&oms, 0, 0, 0);
         assert!(
-            *portfolio.position(&instrument)
+            portfolio.position(&instrument)
                 == match order_new.side() {
                     Side::Buy => Position::Long(order_new.quantity()),
                     Side::Sell => Position::Short(order_new.quantity()),
@@ -338,7 +339,7 @@ mod reconcile {
 
         // oms should have pushed fill into the portfolio
         assert!(
-            portfolio.position(&instrument) == &fill.as_position(),
+            portfolio.position(&instrument) == fill.as_position(),
             "{}",
             portfolio.position(&instrument)
         );
@@ -378,11 +379,11 @@ mod reconcile {
         assert!(portfolio.fills().len() == 2, "{:#?}", portfolio);
         assert!(
             portfolio.position(&instrument)
-                == &(fill.as_position() + fill_lmt.as_position()).expect("correct Add"),
+                == (fill.as_position() + fill_lmt.as_position()).expect("correct Add"),
             "{:#?}",
             portfolio.position(&instrument)
         );
-        let last_known_pf_position = *portfolio.position(&instrument);
+        let last_known_pf_position = portfolio.position(&instrument);
 
         // leaves for MKT order is not changed
         assert_eq!(
@@ -422,11 +423,11 @@ mod reconcile {
         assert!(portfolio.fills().len() == 3, "{:#?}", portfolio);
         assert!(
             portfolio.position(&instrument)
-                == &(last_known_pf_position + fill_lmt.as_position()).expect("correct Add"),
+                == (last_known_pf_position + fill_lmt.as_position()).expect("correct Add"),
             "{:#?}",
             portfolio.position(&instrument)
         );
-        let last_known_pf_position = *portfolio.position(&instrument);
+        let last_known_pf_position = portfolio.position(&instrument);
 
         // leaves for MKT order is not changed
         assert_eq!(
@@ -474,7 +475,7 @@ mod reconcile {
         assert!(portfolio.fills().len() == 4, "{:#?}", portfolio);
         assert!(
             portfolio.position(&instrument)
-                == &(last_known_pf_position + fill.as_position()).expect("correct Add"),
+                == (last_known_pf_position + fill.as_position()).expect("correct Add"),
             "{:#?}",
             portfolio.position(&instrument)
         );
@@ -609,9 +610,12 @@ mod reconcile {
             ),
             &mut portfolio,
         );
-        // a terminated id must never be resent
+        // The wait after the reject starts; once it's over, a terminated id is still never resent.
         oms.reconcile(&desired, &portfolio, &rms, &mut sink);
-        assert_eq!(sink.sent.len(), 1, "{:#?}", sink.sent);
+        assert_matches!(sink.sent[1], Request::StartTimer(Timer::Backoff(i), wait) if i == instrument && wait == BACKOFF_FIRST);
+        oms.on_backoff_over(&instrument);
+        oms.reconcile(&desired, &portfolio, &rms, &mut sink);
+        assert_eq!(sink.sent.len(), 2, "{:#?}", sink.sent);
         check_oms_state(&oms, 0, 0, 0);
 
         assert!(portfolio.fills().is_empty(), "{:#?}", portfolio);
@@ -634,7 +638,7 @@ mod reconcile {
             .expect("should have instrument")
             .remove_order(id_lmt);
         oms.reconcile(&desired, &portfolio, &rms, &mut sink);
-        assert_eq!(sink.sent.len(), 1, "{:#?}", sink.sent);
+        assert_eq!(sink.sent.len(), 2, "{:#?}", sink.sent);
         check_oms_state(&oms, 0, 0, 0);
     }
 
@@ -696,7 +700,7 @@ mod reconcile {
         assert_eq!(portfolio.fills().len(), 1, "{:#?}", portfolio);
         assert_eq!(
             portfolio.position(&instrument),
-            &fill.as_position(),
+            fill.as_position(),
             "{:#?}",
             portfolio.position(&instrument)
         );
@@ -773,7 +777,7 @@ mod reconcile {
         assert_eq!(portfolio.fills().len(), 1, "{:#?}", portfolio);
         assert_eq!(
             portfolio.position(&instrument),
-            &fill.as_position(),
+            fill.as_position(),
             "{:#?}",
             portfolio.position(&instrument)
         );
@@ -819,7 +823,7 @@ mod reconcile {
         assert_eq!(portfolio.fills().len(), 2, "{:#?}", portfolio);
         assert_eq!(
             portfolio.position(&instrument),
-            &Position::Long(q),
+            Position::Long(q),
             "{:#?}",
             portfolio.position(&instrument)
         );
@@ -916,7 +920,7 @@ mod reconcile {
         check_oms_state(&oms, 0, 0, 0);
         assert_eq!(
             portfolio.position(&instrument),
-            &Position::Flat,
+            Position::Flat,
             "{:#?}",
             portfolio
         );
@@ -991,7 +995,7 @@ mod reconcile {
         assert!(portfolio.fills().is_empty(), "{:#?}", portfolio);
         assert_eq!(
             portfolio.position(&instrument),
-            &Position::Flat,
+            Position::Flat,
             "{:#?}",
             portfolio
         );
@@ -1006,5 +1010,353 @@ mod reconcile {
             portfolio
         );
         assert_eq!(cancelled.state().leaves(), q.qty(), "{:#?}", portfolio);
+    }
+}
+
+/// The wait after a reject: no new order for the instrument until its timer comes due.
+mod backoff {
+    use foldhash::HashMap;
+    use instrid::{
+        asset::{Asset, AssetClass},
+        instruments::{Instrument, Stock},
+        mic::Mic,
+    };
+    use tradeprim::{Side, currency::Currency, position::Position};
+
+    use super::{Request, TestSink, build_fill, build_lmt, nz_qty, px, setup, spy};
+    use crate::{
+        desired::Desired,
+        manager::Oms,
+        order::Order,
+        portfolio::Portfolio,
+        protocol::{ExecEvent, RejectReason, Timer},
+        rms::{HaltedRms, NaiveRms},
+    };
+
+    pub(super) fn qqq() -> Instrument {
+        Instrument::Stock(Stock::new(
+            Asset::new("QQQ", AssetClass::Equity).unwrap(),
+            Asset::new("USD", AssetClass::Currency).unwrap(),
+            Mic::arcx(),
+            Currency::usd().into(),
+        ))
+    }
+
+    pub(super) fn want(lots: &str) -> Desired {
+        let mut desired = Desired::new();
+        desired.set_desired_position(Position::Long(nz_qty(lots)));
+        desired
+    }
+
+    /// What the OMS asked for since the last call, readably.
+    pub(super) fn asked(sink: &mut TestSink) -> Vec<String> {
+        sink.sent
+            .drain(..)
+            .map(|request| match request {
+                Request::SendOrder(order) => {
+                    let who = if order.instrument() == spy() {
+                        "SPY"
+                    } else {
+                        "QQQ"
+                    };
+                    format!("send {who} {:?} {}", order.side(), order.quantity().qty())
+                }
+                Request::StartTimer(Timer::Backoff(i), wait) => {
+                    let who = if i == spy() { "SPY" } else { "QQQ" };
+                    format!("wait {who} {wait:?}")
+                }
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    pub(super) fn reject(
+        oms: &mut Oms,
+        pf: &mut Portfolio,
+        sink: &TestSink,
+        i: usize,
+    ) -> Order<crate::order::New> {
+        let Request::SendOrder(order) = sink.sent[i] else {
+            panic!("{:?}", sink.sent[i])
+        };
+        oms.on_exec(
+            &ExecEvent::Reject(order.order_id(), RejectReason::Venue("no".into())),
+            pf,
+        );
+        order
+    }
+
+    /// The reject is answered with a wait, not with a new order; the events in between send
+    /// nothing; once it's over, the order goes out again.
+    #[test]
+    fn a_reject_holds_new_orders_until_the_wait_is_over() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let desired = HashMap::from_iter([(spy(), want("1"))]);
+
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 1"]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 1s"]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert!(asked(&mut sink).is_empty());
+
+        oms.on_backoff_over(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 1"]);
+    }
+
+    #[test]
+    fn rejects_in_a_row_double_the_wait_up_to_a_minute() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let desired = HashMap::from_iter([(spy(), want("1"))]);
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+            reject(&mut oms, &mut pf, &sink, 0);
+            sink.sent.clear();
+            oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+            waits.extend(asked(&mut sink));
+            oms.on_backoff_over(&spy());
+        }
+        assert_eq!(
+            waits,
+            [
+                "wait SPY 1s",
+                "wait SPY 2s",
+                "wait SPY 4s",
+                "wait SPY 8s",
+                "wait SPY 16s",
+                "wait SPY 32s",
+                "wait SPY 60s",
+                "wait SPY 60s"
+            ]
+        );
+    }
+
+    /// Rejected twice (1 s, 2 s), then acked and filled: the next reject waits 1 s again.
+    #[test]
+    fn an_order_that_goes_through_brings_the_wait_back_to_a_second() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let mut desired = HashMap::from_iter([(spy(), want("1"))]);
+        for _ in 0..2 {
+            oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+            reject(&mut oms, &mut pf, &sink, 0);
+            sink.sent.clear();
+            oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+            sink.sent.clear();
+            oms.on_backoff_over(&spy());
+        }
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        let Request::SendOrder(order) = sink.sent[0] else {
+            panic!("{:?}", sink.sent)
+        };
+        oms.on_exec(&ExecEvent::Ack(order.order_id()), &mut pf);
+        let fill = build_fill(&oms.working()[&order.order_id()], nz_qty("1"), px("100"));
+        oms.on_exec(&ExecEvent::Fill(fill), &mut pf);
+        sink.sent.clear();
+
+        desired.insert(spy(), want("2"));
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        sink.sent.clear();
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 1s"]);
+    }
+
+    /// Two orders out, both rejected: they were sent before the wait began, so the second
+    /// neither starts another wait nor doubles the next one.
+    #[test]
+    fn a_reject_while_waiting_changes_nothing() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let mut desired = HashMap::from_iter([(spy(), want("1"))]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        desired.insert(spy(), want("3"));
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        reject(&mut oms, &mut pf, &sink, 1);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 1", "send SPY Buy 2"]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 1s"]);
+
+        oms.on_backoff_over(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 3"]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 2s"]);
+    }
+
+    /// The strategy answers a refused limit order with a new one: it waits too.
+    #[test]
+    fn a_new_limit_order_waits_too() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let mut desired = HashMap::from_iter([(spy(), Desired::new())]);
+        let first = build_lmt(spy(), nz_qty("1"), px("99"), Side::Buy);
+        desired
+            .get_mut(&spy())
+            .unwrap()
+            .set_desired_orders(vec![first]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        sink.sent.clear();
+
+        let second = build_lmt(spy(), nz_qty("1"), px("98"), Side::Buy);
+        desired
+            .get_mut(&spy())
+            .unwrap()
+            .set_desired_orders(vec![second]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 1s"]);
+
+        oms.on_backoff_over(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 1"]);
+    }
+
+    #[test]
+    fn other_instruments_go_on() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let mut desired = HashMap::from_iter([(spy(), want("1"))]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        sink.sent.clear();
+
+        desired.insert(qqq(), want("1"));
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 1s", "send QQQ Buy 1"]);
+    }
+
+    /// The wait starts even while nothing may be sent: otherwise it would never end.
+    #[test]
+    fn the_wait_starts_while_trading_is_halted() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let desired = HashMap::from_iter([(spy(), want("1"))]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        sink.sent.clear();
+
+        oms.reconcile(&desired, &pf, &HaltedRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 1s"]);
+    }
+}
+
+/// A closed market: no new order for the instrument until it opens.
+mod closed_market {
+    use foldhash::HashMap;
+    use tradeprim::Side;
+
+    use super::{
+        Request,
+        backoff::{asked, qqq, reject, want},
+        build_lmt, nz_qty, px, setup, spy,
+    };
+    use crate::{desired::Desired, protocol::ExecEvent, rms::NaiveRms};
+
+    #[test]
+    fn a_market_order_waits_for_the_open() {
+        let (mut oms, pf, mut sink) = setup();
+        let desired = HashMap::from_iter([(spy(), want("1"))]);
+
+        oms.on_market_closed(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert!(asked(&mut sink).is_empty());
+
+        oms.on_market_open(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 1"]);
+    }
+
+    /// What goes out is what is wanted at the open, not at the close.
+    #[test]
+    fn the_order_is_made_at_the_open() {
+        let (mut oms, pf, mut sink) = setup();
+        let mut desired = HashMap::from_iter([(spy(), want("1"))]);
+        oms.on_market_closed(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+
+        desired.insert(spy(), want("3"));
+        oms.on_market_open(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 3"]);
+    }
+
+    /// The limit order sent before the close is cancelled in the closed market; the new one
+    /// waits.
+    #[test]
+    fn a_cancel_goes_out_and_a_new_limit_order_waits() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let first = build_lmt(spy(), nz_qty("1"), px("99"), Side::Buy);
+        let second = build_lmt(spy(), nz_qty("2"), px("98"), Side::Buy);
+        let mut desired = HashMap::from_iter([(spy(), Desired::new())]);
+        desired
+            .get_mut(&spy())
+            .unwrap()
+            .set_desired_orders(vec![first]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        oms.on_exec(&ExecEvent::Ack(first.order_id()), &mut pf);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 1"]);
+
+        oms.on_market_closed(&spy());
+        desired
+            .get_mut(&spy())
+            .unwrap()
+            .set_desired_orders(vec![second]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        let [Request::CancelOrder(_, cancelled)] = sink.sent[..] else {
+            panic!("{:?}", sink.sent)
+        };
+        assert_eq!(cancelled, first.order_id());
+        sink.sent.clear();
+
+        oms.on_exec(&ExecEvent::CancelResponse(first.order_id(), true), &mut pf);
+        oms.on_market_open(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 2"]);
+    }
+
+    #[test]
+    fn other_instruments_go_on() {
+        let (mut oms, pf, mut sink) = setup();
+        let desired = HashMap::from_iter([(spy(), want("1")), (qqq(), want("1"))]);
+        oms.on_market_closed(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["send QQQ Buy 1"]);
+    }
+
+    /// The end of the wait after a reject doesn't open the market.
+    #[test]
+    fn the_wait_after_a_reject_ends_and_the_order_still_waits() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let desired = HashMap::from_iter([(spy(), want("1"))]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        sink.sent.clear();
+        oms.on_market_closed(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 1s"]);
+
+        oms.on_backoff_over(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert!(asked(&mut sink).is_empty());
+
+        oms.on_market_open(&spy());
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["send SPY Buy 1"]);
+    }
+
+    /// Nor does the open end the wait after a reject.
+    #[test]
+    fn a_market_that_opens_during_the_wait_after_a_reject_leaves_it() {
+        let (mut oms, mut pf, mut sink) = setup();
+        let desired = HashMap::from_iter([(spy(), want("1"))]);
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        reject(&mut oms, &mut pf, &sink, 0);
+        oms.on_market_closed(&spy());
+        oms.on_market_open(&spy());
+        sink.sent.clear();
+        oms.reconcile(&desired, &pf, &NaiveRms, &mut sink);
+        assert_eq!(asked(&mut sink), ["wait SPY 1s"]);
     }
 }

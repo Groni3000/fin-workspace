@@ -51,6 +51,6 @@ fn a_refused_cancel_is_retried_until_the_fill_and_the_fill_is_sold_back() {
             "04:00.000  candle 99/99/99/99, held 0, wait",
         ]
     );
-    assert_eq!(pf.position(&spy()), &position(0));
+    assert_eq!(pf.position(&spy()), position(0));
     assert!(oms.is_empty(), "nothing left in flight");
 }

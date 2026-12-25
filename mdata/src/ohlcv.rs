@@ -1,16 +1,19 @@
 //! [`Ohlcv`]: a plain candle, raw straightforward implementation to reuse in code here and there.
 
+use std::ops::Range;
+
 use jiff::Timestamp;
 use tradeprim::{price::Price, volume::Volume};
 
-use crate::{Candle, HasLastPrice, HasTimestamp, HasVolume};
+use crate::{Candle, HasEnd, HasLastPrice, HasTimestamp, HasVolume};
 
-/// A candle: open, high, low, close and volume over an interval starting at `ts`.
+/// A candle: open, high, low, close and volume from `ts` up to, but not including, `end`.
 ///
-/// Nothing is checked: a `low` above the `open` is stored as given.
+/// Nothing is checked: a `low` above the `open`, or an `end` before `ts`, is stored as given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ohlcv {
     ts: Timestamp,
+    end: Timestamp,
     open: Price,
     high: Price,
     low: Price,
@@ -19,8 +22,9 @@ pub struct Ohlcv {
 }
 
 impl Ohlcv {
+    /// `span`: from the candle's open to the first moment after it.
     pub fn new(
-        ts: Timestamp,
+        span: Range<Timestamp>,
         open: Price,
         high: Price,
         low: Price,
@@ -28,7 +32,8 @@ impl Ohlcv {
         volume: Volume,
     ) -> Self {
         Self {
-            ts,
+            ts: span.start,
+            end: span.end,
             open,
             high,
             low,
@@ -37,10 +42,10 @@ impl Ohlcv {
         }
     }
 
-    /// Starts a candle for the interval starting at `ts` from its first record.
-    pub fn seed<C: Candle + HasVolume>(ts: Timestamp, first: &C) -> Self {
+    /// Starts a candle over `span` from its first record.
+    pub fn seed<C: Candle + HasVolume>(span: Range<Timestamp>, first: &C) -> Self {
         Self::new(
-            ts,
+            span,
             first.open(),
             first.high(),
             first.low(),
@@ -50,7 +55,7 @@ impl Ohlcv {
     }
 
     /// Grows the candle by a later record: the highest high, the lowest low, the record's close,
-    /// the volumes added. The open and `ts` stay.
+    /// the volumes added. The open, `ts` and `end` stay.
     ///
     /// Records must come in time order and belong to this candle's interval. `merge` checks
     /// neither: deciding which records make a candle is the aggregator's job.
@@ -65,6 +70,12 @@ impl Ohlcv {
 impl HasTimestamp for Ohlcv {
     fn timestamp(&self) -> Timestamp {
         self.ts
+    }
+}
+
+impl HasEnd for Ohlcv {
+    fn end(&self) -> Timestamp {
+        self.end
     }
 }
 

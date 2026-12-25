@@ -8,7 +8,7 @@
 //! may flag more clearly strategy intention to the user.
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 mod market_only;
 mod mkt_stp_lmt;
 mod queue;

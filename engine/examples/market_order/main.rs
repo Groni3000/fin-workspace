@@ -10,7 +10,7 @@ use engine::{
     event::{Event, Kind},
     event_loop::run,
     sim::{MarketExecutor, SimQueue},
-    strategy::Traded,
+    strategy::{Timers, Traded},
     telemetry::{self, SimClock},
 };
 use foldhash::HashMap;
@@ -19,7 +19,7 @@ use instrid::{
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Candle, Ohlcv, Tagged};
 use oms::{
     desired::Desired, manager::Oms, portfolio::Portfolio, protocol::ExecEvent, rms::NaiveRms,
@@ -122,7 +122,7 @@ fn main() {
         .map(|(ts, what)| (ts, what.to_string()))
         .collect();
     assert_eq!(strategy.seen, expected);
-    assert_eq!(pf.position(&spy), &Position::Flat);
+    assert_eq!(pf.position(&spy), Position::Flat);
     assert_eq!(pf.fills().len(), 5);
 
     // One order per change of the wanted position, and only the difference.
@@ -209,7 +209,7 @@ impl Scripted {
 }
 
 impl Traded<Tagged<Ohlcv>> for Scripted {
-    fn on_event(&mut self, event: &Event<Tagged<Ohlcv>>, _pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Tagged<Ohlcv>>, _pf: &Portfolio, _timers: &mut Timers) {
         let what = match event.kind() {
             Kind::MarketData(candle) => {
                 let lots = self.script[self.candles_seen];
@@ -259,7 +259,8 @@ fn position(lots: i64) -> Position {
     }
 }
 
-/// A market-data stream is just an iterator of `Result`s. This one never fails.
+/// A one-minute candle. A market-data stream is just an iterator of `Result`s. This one never
+/// fails.
 ///
 /// A market order fills at the next candle's open, so the high and the low don't matter
 /// here: they're just the open and the close.
@@ -273,8 +274,9 @@ fn candle(
         Price::from_str_unchecked(open),
         Price::from_str_unchecked(close),
     );
+    let ts = Timestamp::from_second(secs).expect("valid timestamp");
     let candle = Ohlcv::new(
-        Timestamp::from_second(secs).expect("valid timestamp"),
+        ts..ts + SignedDuration::from_mins(1),
         open,
         open.max(close),
         open.min(close),
@@ -289,7 +291,7 @@ fn spy() -> Instrument {
         Asset::new("SPY", AssetClass::Equity).expect("valid asset"),
         Asset::new("USD", AssetClass::Currency).expect("valid asset"),
         Mic::arcx(),
-        Currency::usd(),
+        Currency::usd().into(),
     ))
 }
 

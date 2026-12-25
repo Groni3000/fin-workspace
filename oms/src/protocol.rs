@@ -2,6 +2,9 @@
 //! [`Request`]s going out, [`ExecEvent`]s coming back. No market data here, so
 //! nothing in it is generic over a record type.
 
+use std::fmt::{self, Display};
+use std::time::Duration;
+
 use instrid::instruments::Instrument;
 
 use crate::{
@@ -39,8 +42,26 @@ impl ExecEvent {
 pub enum RejectReason {
     UnsupportedOrderType(OrderType),
     DuplicateOrderId,
+    /// The venue takes no orders for the instrument now: the session is over, a break, a
+    /// holiday. The OMS waits and tries again as after any reject; whoever knows when the
+    /// venue will take orders again can have it wait for that
+    /// ([`Oms::on_market_closed`](crate::manager::Oms::on_market_closed)).
+    OutOfTradingHours,
     /// Free text for a live trading.
     Venue(String),
+}
+
+impl Display for RejectReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedOrderType(order_type) => {
+                write!(f, "unsupported order type {order_type:?}")
+            }
+            Self::DuplicateOrderId => write!(f, "duplicate order id"),
+            Self::OutOfTradingHours => write!(f, "out of trading hours"),
+            Self::Venue(text) => write!(f, "{text}"),
+        }
+    }
 }
 
 /// What the trading side asks an executor to do.
@@ -48,10 +69,18 @@ pub enum RejectReason {
 pub enum Request {
     SendOrder(Order<New>),
     CancelOrder(Instrument, OrderId),
-    /// (Timer, fire at ts)
-    // StartTimer(TimerKind, i64),
-    // CancelTimer(TimerKind),
+    /// Comes due `after` from now. Starting a timer that is already pending replaces it.
+    StartTimer(Timer, Duration),
     Snapshot,
+}
+
+/// Whose timer it is, and which one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Timer {
+    /// The strategy's own; it numbers them itself.
+    Strategy(u32),
+    /// The OMS's: no new order for this instrument until it comes due.
+    Backoff(Instrument),
 }
 
 /// Anything that accepts [`Request`]s: an event queue, or a mock that only

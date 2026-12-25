@@ -6,7 +6,7 @@ use std::{
 use engine::{
     event::{Event, EventSource, Kind},
     event_loop::run,
-    strategy::Traded,
+    strategy::{Timers, Traded},
     telemetry::SimClock,
 };
 use foldhash::HashMap;
@@ -15,14 +15,14 @@ use instrid::{
     instruments::{Instrument, Stock},
     mic::Mic,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use mdata::{Candle, Ohlcv, Tagged};
 use oms::{
     desired::Desired,
     manager::Oms,
     order::{New, Order, OrderBuilder, OrderType},
     portfolio::Portfolio,
-    protocol::{ExecEvent, Request, RequestSink},
+    protocol::{ExecEvent, Request, RequestSink, Timer},
     rms::Rms,
 };
 use tracing::{
@@ -85,7 +85,7 @@ where
 
 /// Runs `strategy` over `queue` and returns what was logged for the trace, the OMS and the
 /// final portfolio.
-fn run_traced<Q, S, R>(queue: Q, strategy: &mut S, rms: &R) -> (Vec<String>, Oms, Portfolio)
+pub fn run_traced<Q, S, R>(queue: Q, strategy: &mut S, rms: &R) -> (Vec<String>, Oms, Portfolio)
 where
     Q: EventSource<Record = Record>,
     S: Traded<Record>,
@@ -120,7 +120,7 @@ pub fn spy() -> Instrument {
         Asset::new("SPY", AssetClass::Equity).expect("valid asset"),
         Asset::new("USD", AssetClass::Currency).expect("valid asset"),
         Mic::arcx(),
-        Currency::usd(),
+        Currency::usd().into(),
     ))
 }
 
@@ -138,7 +138,7 @@ pub fn position(lots: i64) -> Position {
     }
 }
 
-/// One candle a minute, from minute 1: `[open, high, low, close]` each.
+/// One-minute candles, from minute 1: `[open, high, low, close]` each.
 pub fn candles(ohlc: &[[&str; 4]]) -> Vec<Result<Record, std::io::Error>> {
     ohlc.iter()
         .zip(1..)
@@ -147,7 +147,14 @@ pub fn candles(ohlc: &[[&str; 4]]) -> Vec<Result<Record, std::io::Error>> {
             let ts = Timestamp::from_second(minute * 60).expect("valid timestamp");
             Ok(Tagged::new(
                 spy(),
-                Ohlcv::new(ts, px(o), px(h), px(l), px(c), Volume::ZERO),
+                Ohlcv::new(
+                    ts..ts + SignedDuration::from_mins(1),
+                    px(o),
+                    px(h),
+                    px(l),
+                    px(c),
+                    Volume::ZERO,
+                ),
             ))
         })
         .collect()
@@ -177,6 +184,9 @@ impl<Q: EventSource> RequestSink for Recorder<Q> {
                 order.quantity().qty()
             ),
             Request::CancelOrder(..) => "send cancel".to_string(),
+            Request::StartTimer(Timer::Backoff(_), wait) => {
+                format!("StartTimer(Backoff, {wait:?})")
+            }
             other => format!("{other:?}"),
         };
         tracing::info!(target: TRACE, "{what}");
@@ -203,7 +213,7 @@ struct Scripted {
 }
 
 impl Traded<Record> for Scripted {
-    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio, _timers: &mut Timers) {
         let what = match event.kind() {
             Kind::MarketData(candle) => {
                 let lots = self.wanted_lots[self.candles_seen];
@@ -256,7 +266,7 @@ impl ScriptedResting {
 }
 
 impl Traded<Record> for ScriptedResting {
-    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio) {
+    fn on_event(&mut self, event: &Event<Record>, pf: &Portfolio, _timers: &mut Timers) {
         let what = match event.kind() {
             Kind::MarketData(candle) => {
                 let step = self.steps[self.candles_seen];
@@ -312,7 +322,7 @@ impl Traded<Record> for ScriptedResting {
 }
 
 /// The trace line for an event other than a candle.
-fn event_line(event: &Event<Record>, pf: &Portfolio) -> String {
+pub fn event_line(event: &Event<Record>, pf: &Portfolio) -> String {
     match event.kind() {
         Kind::Exec(ExecEvent::Ack(_)) => "ack".to_string(),
         Kind::Exec(ExecEvent::Fill(fill)) => format!(
@@ -324,6 +334,9 @@ fn event_line(event: &Event<Record>, pf: &Portfolio) -> String {
         ),
         Kind::Exec(ExecEvent::CancelResponse(_, true)) => "cancelled".to_string(),
         Kind::Exec(ExecEvent::CancelResponse(_, false)) => "cancel refused".to_string(),
+        Kind::Exec(ExecEvent::Reject(..)) => "reject".to_string(),
+        Kind::MarketClosed(_) => "market closed".to_string(),
+        Kind::MarketOpen(_) => "market open".to_string(),
         other => format!("{other:?}"),
     }
 }

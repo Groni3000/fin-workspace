@@ -3,17 +3,16 @@
 use std::collections::HashMap;
 
 use instrid::{
-    asset::{Asset, AssetClass},
-    inline_str::InlineStrError,
+    asset::{Asset, AssetClass, AssetError},
     instruments::{FuturesContract, Instrument, Stock, TradedInstrument},
     mic::Mic,
+    settlement_notional::SettlementNotional,
     spec::{Spec, Specification},
     tenor::Tenor,
 };
 use tradeprim::{
     Side,
     currency::Currency,
-    currency_notional::CurrencyNotional,
     price::Price,
     quantity::{QtyStep, Quantity},
 };
@@ -156,45 +155,45 @@ fn px(s: &str) -> Price {
 //  - instruments
 //  - specifications
 //  - Quantity
-//  - CurrencyNotional
+//  - SettlementNotional
 //  - groupby functions
 //
 //  All values are not real, because I don't want to waste time on "real values"
 
 // --- Instruments you trade
 #[allow(dead_code)]
-const fn unwrap_asset(asset: Result<Asset, InlineStrError>) -> Asset {
+const fn unwrap_asset(asset: Result<Asset, AssetError>) -> Asset {
     match asset {
         Ok(asset) => asset,
         Err(_e) => panic!("Asset got incorrect parameters"),
     }
 }
 const AAPL_XNAS: Instrument = Instrument::Stock(Stock::new(
-    unwrap_asset(Asset::new("AAPL", AssetClass::Equity)),
-    unwrap_asset(Asset::new("USD", AssetClass::Currency)),
+    unwrap_asset(Asset::equity("AAPL")),
+    Asset::currency(Currency::usd()),
     Mic::xnas(),
-    Currency::usd(),
+    Asset::currency(Currency::usd()),
 ));
 const AAPL_XLON: Instrument = Instrument::Stock(Stock::new(
-    unwrap_asset(Asset::new("AAPL", AssetClass::Equity)),
-    unwrap_asset(Asset::new("USD", AssetClass::Currency)),
+    unwrap_asset(Asset::equity("AAPL")),
+    Asset::currency(Currency::usd()),
     Mic::xlon(),
-    Currency::usd(),
+    Asset::currency(Currency::usd()),
 ));
 const ES_CME: Instrument = Instrument::Futures(FuturesContract::new_unchecked(
-    unwrap_asset(Asset::new("ES", AssetClass::Index)),
-    unwrap_asset(Asset::new("USD", AssetClass::Currency)),
+    unwrap_asset(Asset::other("ES", AssetClass::Index)),
+    Asset::currency(Currency::usd()),
     Mic::xcme(),
-    Currency::usd(),
+    Asset::currency(Currency::usd()),
     2026,
     Tenor::June,
     None,
 ));
 const FDAX_EUREX: Instrument = Instrument::Futures(FuturesContract::new_unchecked(
-    unwrap_asset(Asset::new("FDX", AssetClass::Index)),
-    unwrap_asset(Asset::new("EUR", AssetClass::Currency)),
+    unwrap_asset(Asset::other("FDX", AssetClass::Index)),
+    Asset::currency(Currency::eur()),
     Mic::xeur(),
-    Currency::eur(),
+    Asset::currency(Currency::eur()),
     2026,
     Tenor::June,
     None,
@@ -206,26 +205,26 @@ const FDAX_EUREX: Instrument = Instrument::Futures(FuturesContract::new_unchecke
 
 // Canonical XAU quote: LBMA Gold Price, USD.
 const XAU_USD: Instrument = Instrument::Stock(Stock::new(
-    unwrap_asset(Asset::new("XAU", AssetClass::Commodity)),
-    unwrap_asset(Asset::new("USD", AssetClass::Currency)),
+    unwrap_asset(Asset::commodity("XAU")),
+    Asset::currency(Currency::usd()),
     Mic::xlbm(),
-    Currency::usd(),
+    Asset::currency(Currency::usd()),
 ));
 // Same LBMA gold, quoted in EUR by the FX desk.
 const XAU_EUR: Instrument = Instrument::Stock(Stock::new(
-    unwrap_asset(Asset::new("XAU", AssetClass::Commodity)),
-    unwrap_asset(Asset::new("EUR", AssetClass::Currency)),
+    unwrap_asset(Asset::commodity("XAU")),
+    Asset::currency(Currency::eur()),
     Mic::xlbm(),
-    Currency::eur(),
+    Asset::currency(Currency::eur()),
 ));
 // Shanghai Gold Exchange, CNY (onshore yuan). Materially different
 // market from LBMA due to China's capital controls — the Shanghai-London
 // spread is a real, tradable basis, not a quote conversion.
 const XAU_CHF: Instrument = Instrument::Stock(Stock::new(
-    unwrap_asset(Asset::new("XAU", AssetClass::Commodity)),
-    unwrap_asset(Asset::new("CHF", AssetClass::Currency)),
+    unwrap_asset(Asset::commodity("XAU")),
+    Asset::currency(Currency::chf()),
     Mic::xsge(),
-    Currency::chf(),
+    Asset::currency(Currency::chf()),
     // THIS CORRECT VALUE IS NOT CONST CURATED! Can't be used here.
     // So we are bullshiting right now with a not real currency for this instrument.
 
@@ -237,20 +236,20 @@ const XAU_CHF: Instrument = Instrument::Stock(Stock::new(
 // CME Japanese Yen future: price is USD per JPY, so the tick is tiny
 // (0.0000005) and the point value is huge (12_500_000). Granular price.
 const JPY_6J: Instrument = Instrument::Futures(FuturesContract::new_unchecked(
-    unwrap_asset(Asset::new("JPY", AssetClass::Currency)),
-    unwrap_asset(Asset::new("USD", AssetClass::Currency)),
+    Asset::currency(Currency::jpy()),
+    Asset::currency(Currency::usd()),
     Mic::xcme(),
-    Currency::usd(),
+    Asset::currency(Currency::usd()),
     2026,
     Tenor::June,
     None,
 ));
 // Bitcoin spot in USD: whole ticks, but you trade fractional quantities.
 const BTC_USD: Instrument = Instrument::Stock(Stock::new(
-    unwrap_asset(Asset::new("BTC", AssetClass::Crypto)),
-    unwrap_asset(Asset::new("USD", AssetClass::Currency)),
+    unwrap_asset(Asset::crypto("BTC")),
+    Asset::currency(Currency::usd()),
     Mic::iexg(),
-    Currency::usd(),
+    Asset::currency(Currency::usd()),
 ));
 // ---
 
@@ -271,7 +270,7 @@ fn create_specs() -> (
     let aapl_xlon_spec: Specification = Specification::default();
     let es_cme_spec: Specification = Specification::new(
         Price::from_str_unchecked("0.25"),
-        (Price::from_str_unchecked("12.5"), Currency::usd()),
+        (Price::from_str_unchecked("12.5"), Currency::usd().into()),
         min_qty,
         Quantity::MAX,
         QtyStep::default(),
@@ -279,7 +278,7 @@ fn create_specs() -> (
     .unwrap();
     let fdax_eurex_spec: Specification = Specification::new(
         Price::from_str_unchecked("1.0"),
-        (Price::from_str_unchecked("25.0"), Currency::eur()),
+        (Price::from_str_unchecked("25.0"), Currency::eur().into()),
         min_qty,
         Quantity::MAX,
         QtyStep::default(),
@@ -288,7 +287,7 @@ fn create_specs() -> (
     let xau_usd_spec: Specification = Specification::default();
     let xau_eur_spec: Specification = Specification::new(
         Price::from_str_unchecked("0.01"),
-        (Price::from_str_unchecked("0.01"), Currency::eur()),
+        (Price::from_str_unchecked("0.01"), Currency::eur().into()),
         min_qty,
         Quantity::MAX,
         QtyStep::default(),
@@ -296,7 +295,7 @@ fn create_specs() -> (
     .unwrap();
     let xau_chf_spec: Specification = Specification::new(
         Price::from_str_unchecked("0.01"),
-        (Price::from_str_unchecked("0.01"), Currency::chf()),
+        (Price::from_str_unchecked("0.01"), Currency::chf().into()),
         min_qty,
         Quantity::MAX,
         QtyStep::default(),
@@ -304,7 +303,7 @@ fn create_specs() -> (
     .unwrap();
     let jpy_6j_spec: Specification = Specification::new(
         Price::from_str_unchecked("0.0000005"),
-        (Price::from_str_unchecked("6.25"), Currency::usd()),
+        (Price::from_str_unchecked("6.25"), Currency::usd().into()),
         min_qty,
         Quantity::MAX,
         QtyStep::default(),
@@ -367,10 +366,10 @@ impl<'a> Fill<'a> {
         }
     }
 
-    /// Signed cashflow of the fill in the instrument's settlement currency.
+    /// Signed cashflow of the fill in the instrument's settlement asset.
     ///
     /// The spec is looked up from the registry by the fill's instrument.
-    pub fn signed_cashflow(&self, registry: &Registry) -> CurrencyNotional {
+    pub fn signed_cashflow(&self, registry: &Registry) -> SettlementNotional {
         let spec = registry
             .spec(self.instrument)
             .expect("instrument must be registered");
@@ -380,19 +379,19 @@ impl<'a> Fill<'a> {
             Side::Buy => -quote_notional,
             Side::Sell => quote_notional,
         };
-        spec.currency_notional(signed)
+        spec.settlement_notional(signed)
     }
 }
 
 /// Sums signed cashflow per price-quotation asset.
 ///
 /// Each fill resolves its spec from the registry. Grouping by price-quotation
-/// asset keeps one currency per bucket, so the `CurrencyNotional` `Add` never
+/// asset keeps one currency per bucket, so the `SettlementNotional` `Add` never
 /// has to mix currencies (it would panic otherwise).
 pub fn signed_cashflow_by_currency<'a>(
     fills: &[Fill<'a>],
     registry: &Registry,
-) -> HashMap<&'a Asset, CurrencyNotional> {
+) -> HashMap<&'a Asset, SettlementNotional> {
     let mut cashflow_by_currency = HashMap::new();
     for fill in fills {
         let price_quotation = fill.instrument.price_quotation();
@@ -400,7 +399,7 @@ pub fn signed_cashflow_by_currency<'a>(
 
         cashflow_by_currency
             .entry(price_quotation)
-            .and_modify(|acc: &mut CurrencyNotional| *acc = *acc + cashflow)
+            .and_modify(|acc: &mut SettlementNotional| *acc = *acc + cashflow)
             .or_insert(cashflow);
     }
 
@@ -411,7 +410,7 @@ pub fn signed_cashflow_by_currency<'a>(
 pub fn signed_cashflow_by_base<'a>(
     fills: &[Fill<'a>],
     registry: &Registry,
-) -> HashMap<&'a Asset, HashMap<&'a Asset, CurrencyNotional>> {
+) -> HashMap<&'a Asset, HashMap<&'a Asset, SettlementNotional>> {
     let mut cashflow_by_base = HashMap::new();
     for fill in fills {
         let base = fill.instrument.base();
@@ -422,7 +421,7 @@ pub fn signed_cashflow_by_base<'a>(
             .entry(base)
             .or_insert_with(HashMap::new)
             .entry(price_quotation)
-            .and_modify(|acc: &mut CurrencyNotional| *acc = *acc + cashflow)
+            .and_modify(|acc: &mut SettlementNotional| *acc = *acc + cashflow)
             .or_insert(cashflow);
     }
 
@@ -438,8 +437,8 @@ pub fn signed_cashflow_by_base<'a>(
 pub fn realized_pnl_by_instrument_for_flat_positions<'a>(
     fills: &[Fill<'a>],
     registry: &Registry,
-) -> HashMap<&'a Instrument, CurrencyNotional> {
-    let mut acc: HashMap<&Instrument, (CurrencyNotional, i128)> = HashMap::new();
+) -> HashMap<&'a Instrument, SettlementNotional> {
+    let mut acc: HashMap<&Instrument, (SettlementNotional, i128)> = HashMap::new();
     for fill in fills {
         let cashflow = fill.signed_cashflow(registry);
         let signed_qty = match fill.side {
@@ -477,11 +476,11 @@ pub fn fills_by_asset_class<'a, 'b>(
 /// Sums signed cashflow by (base asset class, price-quotation asset).
 ///
 /// The price-quotation asset is part of the key, so each bucket is one currency
-/// and the `CurrencyNotional` `Add` never mixes currencies.
+/// and the `SettlementNotional` `Add` never mixes currencies.
 pub fn signed_cashflow_by_asset_class<'a>(
     fills: &[Fill<'a>],
     registry: &Registry,
-) -> HashMap<(AssetClass, &'a Asset), CurrencyNotional> {
+) -> HashMap<(AssetClass, &'a Asset), SettlementNotional> {
     let mut grouped = HashMap::new();
     for fill in fills {
         let base_class = fill.instrument.base().class();
@@ -490,7 +489,7 @@ pub fn signed_cashflow_by_asset_class<'a>(
 
         grouped
             .entry((base_class, price_quotation))
-            .and_modify(|acc: &mut CurrencyNotional| *acc = *acc + cashflow)
+            .and_modify(|acc: &mut SettlementNotional| *acc = *acc + cashflow)
             .or_insert(cashflow);
     }
 

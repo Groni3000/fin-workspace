@@ -1,0 +1,24 @@
+[
+  {
+    "symbol": "BTCEUR",
+    "orderId": 7119401,
+    "orderListId": -1,
+    "clientOrderId": "01a218d5-e90e-704f-82b3-d793d8befbaa",
+    "price": "0.00000000",
+    "origQty": "0.01000000",
+    "executedQty": "0.01000000",
+    "origQuoteOrderQty": "0.00000000",
+    "cummulativeQuoteQty": "551.88543600",
+    "status": "FILLED",
+    "timeInForce": "GTC",
+    "type": "MARKET",
+    "side": "SELL",
+    "stopPrice": "0.00000000",
+    "icebergQty": "0.00000000",
+    "time": 1795713002035,
+    "updateTime": 1795713002035,
+    "isWorking": true,
+    "workingTime": 1795713002035,
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+  }
+]

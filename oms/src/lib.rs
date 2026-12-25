@@ -2,11 +2,13 @@ use uuid::Uuid;
 
 pub mod desired;
 pub mod fill;
+pub mod holding;
 pub mod manager;
 pub mod order;
 pub mod portfolio;
 pub mod protocol;
 pub mod rms;
+pub mod symbols;
 
 pub mod prelude {
     pub use crate::OrderId;
@@ -27,3 +29,17 @@ pub const EXEC_TARGET: &str = "exec";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OrderId(Uuid);
+
+impl std::str::FromStr for OrderId {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Uuid::try_parse(s).map(Self)
+    }
+}
+
+impl std::fmt::Display for OrderId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.hyphenated().fmt(f)
+    }
+}
